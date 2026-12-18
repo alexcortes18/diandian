@@ -247,7 +247,8 @@ export class SrsState {
         const c = this.ensureCard(id, wordId, type, e.ts);
         c.fsrs = scheduler.next(c.fsrs, new Date(e.ts), grade as FsrsGrade).card;
         c.lastReviewTs = e.ts;
-        if (e.kind === 'verify') c.verified = !!e.data?.known && grade >= 3;
+        // "Yes, I still know it" verifies the seed even when a peek capped the grade at Hard.
+        if (e.kind === 'verify') c.verified = !!e.data?.known && grade >= 2;
         const w = this.wordRec(wordId);
         w.lastReviewTs = e.ts;
         w.peekedSinceReview = false;

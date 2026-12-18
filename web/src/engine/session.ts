@@ -674,7 +674,17 @@ export class SessionImpl implements Session {
     return null;
   }
 
+  /** Last answered card object and its (pending) result: a second answer() for the same card returns it. */
+  private lastAnswer: { card: Card; result: Promise<GradeResult> } | null = null;
+
   async answer(card: Card, outcome: Outcome): Promise<GradeResult> {
+    if (this.lastAnswer?.card === card) return this.lastAnswer.result;
+    const pending = this.answerOnce(card, outcome);
+    this.lastAnswer = { card, result: pending };
+    return pending;
+  }
+
+  private async answerOnce(card: Card, outcome: Outcome): Promise<GradeResult> {
     const now = this.core.now();
     const served = this.served && this.served.card.cardId === card.cardId ? this.served : null;
     const measured = served ? Math.min(Math.max(0, now - served.at), 60_000) : undefined;

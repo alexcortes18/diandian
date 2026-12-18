@@ -595,6 +595,14 @@ def read_mainland_sheet(wb=None) -> list[tuple[str, list[str], list[str]]]:
     return rows
 
 
+# Mainland terms Tatoeba uses that the 兩岸 sheet lacks (found by the Wave 1 review). Taiwan: 捷運, 資訊/訊息,
+# 冷氣, 品質, 鳳梨, 服務生, 麥克, 公車, 軟體, 硬體, 影片, 網路, 列印, 滑鼠, 便當, 泡麵, 計程車. 火事 is Japanese.
+EXTRA_MAINLAND = ['地鐵', '信息', '空調', '質量', '菠蘿', '服務員', '邁克', '火事', '公交車', '公交', '軟件', '硬件',
+                  '視頻', '網絡', '打印', '鼠標', '盒飯', '方便麵', '出租車']
+# 里 is Taiwan-correct only in these words; anywhere else it is OpenCC leaving the Simplified 里 for 裡.
+LI_OK = re.compile('公里|英里|海里|千里|萬里|里程|里長|鄰里|故里|鄉里|華里')
+
+
 def mainland_terms(rows, list_surfaces: set[str]) -> set[str]:
     """Mainland terms used to reject sentences: multi-character, not themselves TOCFL words/forms."""
     out = set()
@@ -602,6 +610,7 @@ def mainland_terms(rows, list_surfaces: set[str]) -> set[str]:
         for t in hsk + moe_terms:
             if t != tw and len(t) >= 2 and t not in list_surfaces:
                 out.add(t)
+    out |= {t for t in EXTRA_MAINLAND if t not in list_surfaces}
     return out
 
 
@@ -1585,6 +1594,9 @@ def build_sentences(entries: list[Entry], mainland_terms: set[str], R):
         has_simp = conv != normalize_sentence(Ctx.t2tw.convert(text))
         if any(c in simp_only for c in conv):
             rejected['Simplified characters left after conversion'] += 1
+            continue
+        if '里' in LI_OK.sub('', conv):
+            rejected['Simplified 里 left where Taiwan writes 裡'] += 1
             continue
         han = sum(1 for c in conv if is_han(c))
         if han < 3:

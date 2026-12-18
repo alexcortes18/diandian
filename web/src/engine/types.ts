@@ -430,6 +430,12 @@ export interface SyncResponse {
   more: boolean;
   /** Number of the request's events now stored. */
   accepted: number;
+  /** Events of the request the server refused (bad shape, ts more than a day in the future…). They stay local only;
+   *  the client marks them as sent so they never block later pushes. */
+  rejected: { id: string; reason: string }[];
+  /** The cursor belongs to an older store epoch (the store was reset): the client must mark ALL its local events
+   *  pending again, drop its cursor, and sync again from `cursor: null`. The rest of this response is empty. */
+  reset: boolean;
   serverTime: number;
 }
 

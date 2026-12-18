@@ -7,6 +7,7 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: 'autoUpdate',
+      injectRegister: false, // registered in src/main.tsx (checks for updates when the app comes back to the front)
       includeAssets: ['icons/*.png', 'icons/*.svg'],
       manifest: {
         name: '點點 Diǎndiǎn',

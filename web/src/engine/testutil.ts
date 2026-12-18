@@ -100,6 +100,8 @@ export class FakeServer {
         events: this.duplicate ? [...events, ...events] : events,
         more,
         accepted,
+        rejected: [],
+        reset: false,
         serverTime: Date.now(),
       };
       return json(body);

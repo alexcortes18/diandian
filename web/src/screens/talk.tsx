@@ -74,6 +74,14 @@ function Chat({ scenario }: { scenario: Scenario }) {
   const engine = useEngine();
   const started = useRef(Date.now());
   const learnerSent = useRef(0);
+  const recorded = useRef(false);
+  // A chat with 3 answered learner messages completes today's Talk step. Recorded right away (not on leaving),
+  // so it isn't lost if iOS closes the app mid-chat.
+  const recordIfDone = () => {
+    if (recorded.current || learnerSent.current < 3) return;
+    recorded.current = true;
+    void engine.recordTalk({ chatId: chatId.current, scenario: scenario.key, messages: learnerSent.current, ms: Date.now() - started.current }).catch(() => undefined);
+  };
   const list = useRef<HTMLDivElement>(null);
   const block = blocker(s.aiEnabled, s.accessCode, api);
 
@@ -81,11 +89,7 @@ function Chat({ scenario }: { scenario: Scenario }) {
   useEffect(() => () => {
     recording.current?.cancel();
     stopAudio();
-    // A chat with at least 3 learner messages completes today's Talk step.
-    if (learnerSent.current >= 3) {
-      void engine.recordTalk({ chatId: chatId.current, scenario: scenario.key, messages: learnerSent.current, ms: Date.now() - started.current }).catch(() => undefined);
-    }
-  }, [engine, scenario.key]);
+  }, []);
 
   const send = async (raw = text) => {
     const t = raw.trim();
@@ -108,6 +112,7 @@ function Chat({ scenario }: { scenario: Scenario }) {
       });
       setLeft(r.data.left);
       learnerSent.current++;
+      recordIfDone();
       void speakText(r.data.reply, s.audioRate);
     } else {
       const c = r.error.code;
