@@ -22,7 +22,8 @@ OUT = build.OUT
 def pack():
     manifest = json.loads((OUT / 'manifest.json').read_text(encoding='utf-8'))
     load = lambda k: json.loads((OUT / manifest['files'][k]).read_text(encoding='utf-8'))  # noqa: E731
-    return {'manifest': manifest, 'words': load('words'), 'sentences': load('sentences'), 'chars': load('chars')}
+    return {'manifest': manifest, 'words': load('words'), 'sentences': load('sentences'), 'chars': load('chars'),
+            'placement': load('placement')}
 
 
 @pytest.fixture(scope='session')
@@ -72,7 +73,7 @@ def test_manifest_shape(pack):
     assert m['counts']['sentences'] == len(pack['sentences'])
     assert m['counts']['chars'] == len(pack['chars'])
     assert m['counts']['audio'] == sum(w['audio'] for w in pack['words']) + sum(s['audio'] for s in pack['sentences'])
-    check_keys(m['files'], {'words': str, 'sentences': str, 'chars': str}, {}, 'files')
+    check_keys(m['files'], {'words': str, 'sentences': str, 'chars': str, 'placement': str}, {}, 'files')
     for k, f in m['files'].items():
         assert f == f"{k}.{m['version']}.json" and (OUT / f).exists()
     assert m['audioBase'] == '/content/audio/'
@@ -321,6 +322,68 @@ def test_rebuild_is_idempotent_and_ids_stable(pack):
     before = digest_pack()
     assert build.main(['--no-audio']) == 0
     assert digest_pack() == before
+
+
+# ───────────────────────────── level-test pseudowords (types.ts PlacementBank) ─────────────────────────────
+
+def test_placement_bank_shape(pack):
+    p = pack['placement']
+    check_keys(p, {'pseudo': dict}, {}, 'placement')
+    assert sorted(p['pseudo']) == [str(i) for i in range(7)]
+    surfaces = {f for w in pack['words'] for f in [w['hanzi'], *w['forms']]}
+    simp = build.simplified_only_chars({c for f in surfaces for c in f})
+    for lv, items in p['pseudo'].items():
+        assert isinstance(items, list) and len(items) >= 60, (lv, len(items))
+        assert len(set(items)) == len(items), lv
+        for x in items:
+            assert isinstance(x, str) and 2 <= len(x) <= 3 and all(han(c) for c in x), x
+            assert not any(c in simp for c in x), x
+            assert len(set(x)) == len(x), x
+        if int(lv) >= 4:
+            assert any(len(x) == 3 for x in items), lv
+        else:
+            assert all(len(x) == 2 for x in items), lv
+
+
+def test_pseudowords_are_not_words(pack):
+    surfaces = {f for w in pack['words'] for f in [w['hanzi'], *w['forms']]}
+    texts = '\n'.join(s['hanzi'] for s in pack['sentences'])
+    for lv, items in pack['placement']['pseudo'].items():
+        level_chars = {c for w in pack['words'] if w['level'] == int(lv) for f in [w['hanzi'], *w['forms']] for c in f}
+        for x in items:
+            pieces = {x[i:j] for i in range(len(x)) for j in range(i + 2, len(x) + 1)}
+            assert not pieces & surfaces, x
+            assert x not in texts, x
+            assert set(x) <= level_chars, (lv, x)
+            assert not set(x) & build.PSEUDO_SKIP_CHARS, x
+
+
+def test_pseudowords_not_in_dictionaries(pack):
+    cedict, _ = build.load_cedict()
+    moe, _, _ = build.load_moe()
+    for items in pack['placement']['pseudo'].values():
+        for x in items:
+            pieces = {x[i:j] for i in range(len(x)) for j in range(i + 2, len(x) + 1)}
+            assert not any(p in cedict or p in moe for p in pieces), x
+
+
+def test_make_pseudowords_rule():
+    """Small synthetic case: recombination, rejection of banned/sentence strings, determinism."""
+    E = build.Entry
+    words = ['學校', '電視', '中心', '朋友', '老師', '公園', '書店', '飯館']
+    entries = [E(hanzi=w, syls=[('a', 1)] * 2, forms={}, level=0, pos=['N'], topic=None, proper=False, order=i, rows=[])
+               for i, w in enumerate(words)]
+    banned = set(words) | {'學視', '電心'}
+    sentences = ['我在中館吃飯。']
+    a = build.make_pseudowords(entries, banned, sentences, set(), per_level=20)
+    b = build.make_pseudowords(entries, banned, sentences, set(), per_level=20)
+    assert a == b
+    got = a[0]
+    assert len(got) == 20
+    firsts, lasts = {w[0] for w in words}, {w[-1] for w in words}
+    for x in got:
+        assert x[0] in firsts and x[-1] in lasts
+        assert x not in banned and x != '中館'
 
 
 # ───────────────────────────── audio and size ─────────────────────────────

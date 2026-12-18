@@ -1,6 +1,6 @@
 // IndexedDB storage (Dexie): the answer log, device meta/settings, and the cached content pack.
 import Dexie, { type Table } from 'dexie';
-import type { AnswerEvent, CharInfo, Manifest, Sentence, Word } from './types';
+import type { AnswerEvent, CharInfo, Manifest, PlacementBank, Sentence, Word } from './types';
 
 /** An answer event as stored on this device. `pending` = 1 until the server has acknowledged it. */
 export interface StoredEvent extends AnswerEvent {
@@ -18,6 +18,8 @@ export interface PackRow {
   words: Word[];
   sentences: Sentence[];
   chars: CharInfo[];
+  /** Level-test pseudowords, when the pack has them. */
+  placement?: PlacementBank;
   savedAt: number;
 }
 
@@ -59,4 +61,6 @@ export const META = {
   cursor: 'syncCursor',
   lastSync: 'lastSync',
   status: 'status',
+  /** The unfinished level test on this device (PlacementState in placement.ts). */
+  placement: 'placement',
 } as const;

@@ -305,7 +305,7 @@ export interface LevelProgress {
   total: number;
 }
 
-export interface SkillBand { level: LevelIndex; label: string; measured: string /* ISO */ }
+export interface SkillBand { level: LevelIndex; label: string; measured: string /* ISO */; /** Ability estimate on the level scale, and its standard error (level test). */ theta?: number; se?: number }
 
 export interface Progress {
   levels: LevelProgress[];

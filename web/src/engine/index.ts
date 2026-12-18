@@ -14,6 +14,7 @@ import {
 } from './srs';
 import { studyDay, weekDays } from './day';
 import { fetchStatus, isOnline, SyncClient } from './sync';
+import { isPlacementState, newPlacementState, PlacementImpl, type PlacementDeps, type PlacementState } from './placement';
 import {
   LEVEL_NAMES,
   type AnswerEvent,
@@ -111,6 +112,10 @@ class EngineImpl implements Engine {
   private readonly cleanups: (() => void)[] = [];
   private disposed = false;
   private readonly core: Core;
+  /** The unfinished level test saved on this device (loaded at init). */
+  private placementSaved: PlacementState | null = null;
+  /** The level test object handed out by placement() (same object while it runs). */
+  private placementLive: PlacementImpl | null = null;
 
   constructor(o: EngineOptions) {
     const f = o.fetch ?? ((...args: Parameters<typeof fetch>) => globalThis.fetch(...args));
@@ -173,6 +178,8 @@ class EngineImpl implements Engine {
     this.settingsVal = sanitizeSettings({ ...DEFAULT_SETTINGS, ...(stored ?? {}) });
     const status = await db.getMeta<StatusCache>(META.status);
     if (status && status.code === this.settingsVal.accessCode) this.statusCache = status;
+    const saved = await db.getMeta<unknown>(META.placement).catch(() => undefined);
+    this.placementSaved = isPlacementState(saved) && !saved.result ? saved : null;
 
     this.pack = (await loadContent(db, this.opts.fetch, this.opts.contentBase)).pack;
 
@@ -307,6 +314,27 @@ class EngineImpl implements Engine {
     return `${ts.toString(36)}-${this.deviceId}-${this.counter}`;
   }
 
+  /** Persists many local events in one transaction (placement seeds), applies them, notifies once. */
+  private async appendMany(partials: Omit<AnswerEvent, 'id' | 'deviceId'>[]): Promise<void> {
+    if (!partials.length) return;
+    const events: AnswerEvent[] = partials.map((p) => ({ id: this.nextId(p.ts), deviceId: this.deviceId, ...p }));
+    const db = this.db;
+    if (db) {
+      try {
+        await db.transaction('rw', db.events, db.meta, async () => {
+          await db.events.bulkPut(events.map((e) => ({ ...e, pending: 1 as const })));
+          await db.meta.put({ key: META.counter, value: this.counter });
+        });
+      } catch (err) {
+        console.warn('[engine] could not store events', err);
+      }
+    }
+    this.srs.add(events);
+    this.pendingCount += events.length;
+    this.emit();
+    if (this.opts.autoSync && this.pendingCount >= AUTO_SYNC_AFTER_EVENTS) void this.autoSync();
+  }
+
   /** Persists a local event, applies it, notifies. Keeps working (in memory) if storage fails. */
   private async append(e: AnswerEvent): Promise<void> {
     const db = this.db;
@@ -366,16 +394,61 @@ class EngineImpl implements Engine {
     };
   }
 
-  /* ───────────── placement (stub until Wave 2 lands) ───────────── */
+  /* ───────────── placement (level test, CONTRACTS §7) ───────────── */
 
-  async placement(): Promise<Placement> {
-    throw new Error('The level test is not built yet.');
+  async placement(opts: { restart?: boolean } = {}): Promise<Placement> {
+    await this.init();
+    await this.ensureStatus();
+    const live = this.placementLive;
+    if (live && !live.state.result && !opts.restart) return live;
+    let state: PlacementState | null = null;
+    if (!opts.restart) {
+      const saved = await this.db?.getMeta<unknown>(META.placement).catch(() => undefined);
+      if (isPlacementState(saved) && !saved.result) state = saved;
+      else if (this.placementSaved) state = this.placementSaved;
+    }
+    if (!state) {
+      if (this.placementSaved || live) await this.savePlacement(null);
+      state = newPlacementState(this.placementDeps);
+    }
+    this.placementLive = new PlacementImpl(this.placementDeps, state);
+    return this.placementLive;
   }
+
   placementInProgress(): boolean {
-    return false;
+    return !!this.placementSaved;
   }
+
   lastPlacement(): PlacementResult | null {
-    return null;
+    return this.srs.lastPlacement;
+  }
+
+  private get placementDeps(): PlacementDeps {
+    return {
+      srs: this.srs,
+      pack: this.requirePack(),
+      now: () => this.opts.now(),
+      random: () => this.opts.random(),
+      speechConfigured: () => !!this.statusCache?.data?.configured.speech,
+      save: (st) => this.savePlacement(st),
+      appendMany: (events) => this.appendMany(events),
+      onFinished: () => {
+        this.placementSaved = null;
+        this.emit();
+      },
+    };
+  }
+
+  private async savePlacement(st: PlacementState | null): Promise<void> {
+    const had = !!this.placementSaved;
+    this.placementSaved = st;
+    try {
+      if (st) await this.db?.setMeta(META.placement, JSON.parse(JSON.stringify(st)));
+      else await this.db?.meta.delete(META.placement);
+    } catch (err) {
+      console.warn('[engine] could not store the level test', err);
+    }
+    if (had !== !!st) this.emit();
   }
 
   /* ───────────── talk ───────────── */
@@ -433,7 +506,7 @@ class EngineImpl implements Engine {
       minutesToday: Math.round((stat?.ms ?? 0) / 60_000),
       week: weekDays(now).map((d) => studied(this.srs.days.get(d))),
       forecast: forecast(this.core, now, 7),
-      skills: {},
+      skills: skillsOf(this.srs.lastPlacement),
     };
   }
 
@@ -601,10 +674,19 @@ class EngineImpl implements Engine {
   }
 }
 
+function skillsOf(r: PlacementResult | null): Progress['skills'] {
+  if (!r?.skills) return {};
+  const out: Progress['skills'] = {};
+  if (r.skills.listening) out.listening = r.skills.listening;
+  if (r.skills.reading) out.reading = r.skills.reading;
+  if (r.skills.speaking) out.speaking = r.skills.speaking;
+  return out;
+}
+
 function outcomeData(o: Outcome): Record<string, unknown> | undefined {
   switch (o.kind) {
     case 'intro':
-      return { known: o.known };
+      return o.known && o.rusty ? { known: true, rusty: true } : { known: o.known };
     case 'verify':
       return { known: o.known };
     case 'speak':

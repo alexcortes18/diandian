@@ -4,6 +4,7 @@ import type {
   AnswerEvent,
   LevelIndex,
   Manifest,
+  PlacementBank,
   Sentence,
   StatusResponse,
   SyncRequest,
@@ -184,8 +185,93 @@ export function syntheticPack(n: number, version = 'syn-1') {
   return { manifest, words, sentences };
 }
 
+/**
+ * A synthetic 7-level pack for the level test: `perLevel` two-character words per level (distinct characters),
+ * `sentPerLevel` sentences per level built from that level's words (distinct hanzi and English), audio for
+ * levels 0–3, and a pseudoword bank (unless `bank: false`).
+ */
+export function placementPack(o: { perLevel?: number; sentPerLevel?: number; bank?: boolean; version?: string } = {}) {
+  const perLevel = o.perLevel ?? 120;
+  const sentPerLevel = o.sentPerLevel ?? 60;
+  const version = o.version ?? 'plc-1';
+  const words: Word[] = [];
+  const sentences: Sentence[] = [];
+  let wn = 0;
+  let sn = 0;
+  const byLevel: Word[][] = [];
+  for (let lv = 0; lv <= 6; lv++) {
+    byLevel[lv] = [];
+    for (let i = 0; i < perLevel; i++) {
+      const base = 0x4e00 + lv * 1200 + i * 2;
+      const hanzi = String.fromCodePoint(base) + String.fromCodePoint(base + 1);
+      const id = `w${String(++wn).padStart(5, '0')}`;
+      const w: Word = {
+        id,
+        hanzi,
+        forms: [],
+        pinyin: `pa${wn}`,
+        syl: ['pā', 'pā'],
+        tones: [1, 1],
+        zhuyin: ['ㄆㄚ', 'ㄆㄚ'],
+        level: lv as LevelIndex,
+        pos: ['N', 'V', 'Vs', 'Adv'][i % 4],
+        topic: null,
+        meanings: [`thing ${lv}-${i}`],
+        meaningSource: 'manual',
+        audio: lv <= 3,
+        sentences: [],
+      };
+      words.push(w);
+      byLevel[lv].push(w);
+    }
+    for (let i = 0; i < sentPerLevel; i++) {
+      const n = 3 + (i % 3); // 3–5 words → 6–10 Han characters
+      const parts = Array.from({ length: n }, (_, k) => byLevel[lv][(i * 7 + k * 13) % perLevel]);
+      const id = `s${String(++sn).padStart(6, '0')}`;
+      const hanzi = parts.map((w) => w.hanzi).join('') + '。';
+      if (sentences.some((x) => x.hanzi === hanzi)) continue;
+      parts[0].sentences.push(id);
+      sentences.push({
+        id,
+        hanzi,
+        en: `Sentence ${lv}.${i}: ${parts.map((w) => w.meanings[0]).join(', ')}.`,
+        tokens: [...parts.map((w) => ({ t: w.hanzi, w: w.id, syl: w.syl, tones: w.tones })), { t: '。' }],
+        level: lv as LevelIndex,
+        source: 'manual',
+        audio: lv <= 3,
+      });
+    }
+  }
+  let placement: PlacementBank | undefined;
+  if (o.bank !== false) {
+    const pseudo = {} as Record<LevelIndex, string[]>;
+    for (let lv = 0; lv <= 6; lv++) {
+      pseudo[lv as LevelIndex] = Array.from({ length: 80 }, (_, i) => {
+        const a = byLevel[lv][i % perLevel].hanzi[0];
+        const b = byLevel[lv][(i * 5 + 3) % perLevel].hanzi[1];
+        return a + b + (lv >= 4 && i % 4 === 0 ? byLevel[lv][(i + 9) % perLevel].hanzi[0] : '');
+      });
+    }
+    placement = { pseudo };
+  }
+  const manifest: Manifest = {
+    version,
+    built: '2026-12-18T00:00:00Z',
+    levels: [0, 1, 2, 3, 4, 5, 6].map((i) => ({ index: i as LevelIndex, name: `L${i}`, nameZh: `L${i}`, words: perLevel })),
+    counts: { words: words.length, sentences: sentences.length, chars: 0, audio: 0 },
+    files: {
+      words: `words.${version}.json`,
+      sentences: `sentences.${version}.json`,
+      chars: `chars.${version}.json`,
+      ...(placement ? { placement: `placement.${version}.json` } : {}),
+    },
+    audioBase: '/content/audio/',
+  };
+  return { manifest, words, sentences, placement };
+}
+
 /** Serves a pack like /content/*, counting requests per file. */
-export function packFetch(pack: { manifest: Manifest; words: Word[]; sentences: Sentence[] }) {
+export function packFetch(pack: { manifest: Manifest; words: Word[]; sentences: Sentence[]; placement?: PlacementBank }) {
   const counts: Record<string, number> = {};
   let offline = false;
   const files: Record<string, unknown> = {
@@ -194,6 +280,7 @@ export function packFetch(pack: { manifest: Manifest; words: Word[]; sentences: 
     [pack.manifest.files.sentences]: pack.sentences,
     [pack.manifest.files.chars]: [],
   };
+  if (pack.manifest.files.placement && pack.placement) files[pack.manifest.files.placement] = pack.placement;
   const f = (async (input: RequestInfo | URL) => {
     if (offline) throw new TypeError('offline');
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;

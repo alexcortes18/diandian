@@ -1,12 +1,14 @@
 // Content pack: load from /content/, keep the last good pack in IndexedDB, index it for lookups.
 import type { EngineDB, PackRow } from './db';
-import type { CharInfo, LevelIndex, Manifest, Sentence, Token, Tone, Word } from './types';
+import type { CharInfo, LevelIndex, Manifest, PlacementBank, Sentence, Token, Tone, Word } from './types';
 
 export interface PackData {
   manifest: Manifest;
   words: Word[];
   sentences: Sentence[];
   chars: CharInfo[];
+  /** Level-test pseudowords (`placement.<version>.json`); absent in older packs → generated on the client. */
+  placement?: PlacementBank;
 }
 
 const HAN = /\p{Script=Han}/u;
@@ -50,10 +52,13 @@ export class ContentPack {
   readonly frontierOrder: string[];
   /** Position of each word in the list (for stable ordering). */
   readonly listIndex = new Map<string, number>();
+  private readonly bankData: PlacementBank | undefined;
+  private bankCache: PlacementBank | null = null;
 
   constructor(data: PackData) {
     this.manifest = data.manifest;
     this.wordList = data.words;
+    this.bankData = validBank(data.placement) ? data.placement : undefined;
     data.words.forEach((w, i) => {
       this.byId.set(w.id, w);
       this.listIndex.set(w.id, i);
@@ -89,6 +94,16 @@ export class ContentPack {
 
   word(id: string): Word | undefined {
     return this.byId.get(id);
+  }
+  /** Level-test pseudowords: the pack's bank, or a weaker one generated here (same recombination rule,
+   *  checked against list forms and sentence text only) when the pack has none. */
+  get placementBank(): PlacementBank {
+    if (!this.bankCache) this.bankCache = this.bankData ?? fallbackBank(this.wordList, this.sentById.values());
+    return this.bankCache;
+  }
+  /** True when the bank came from the pack (checked against dictionaries at build time). */
+  get placementBankFromPack(): boolean {
+    return !!this.bankData;
   }
   sentence(id: string): Sentence | undefined {
     return this.sentById.get(id);
@@ -201,6 +216,86 @@ export class ContentPack {
   }
 }
 
+function validBank(b: unknown): b is PlacementBank {
+  const x = b as PlacementBank | undefined;
+  if (!x || typeof x !== 'object' || !x.pseudo || typeof x.pseudo !== 'object') return false;
+  for (let i = 0; i <= 6; i++) {
+    const list = (x.pseudo as Record<number, unknown>)[i];
+    if (!Array.isArray(list) || list.length === 0 || list.some((p) => typeof p !== 'string')) return false;
+  }
+  return true;
+}
+
+/** Pronouns, particles and suffixes read as a phrase, not as a made-up word (as in content/build.py). */
+const PSEUDO_SKIP = new Set([...'我你妳您他她它牠們的了著過得地嗎呢吧啊呀哪兒子']);
+const FALLBACK_PER_LEVEL = 60;
+
+/** Deterministic PRNG (mulberry32). */
+export function seededRandom(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * Client-side pseudowords (when the pack has no placement file): characters of a level's words recombined
+ * by position (first + last; three characters from Level 3 up), rejected when any 2+ character piece is a
+ * list word/form or appears in a sentence. No dictionary check here, so it is weaker than the built bank.
+ */
+export function fallbackBank(words: readonly Word[], sentences: Iterable<Sentence>): PlacementBank {
+  const forms = new Set<string>();
+  for (const w of words) for (const f of [w.hanzi, ...(w.forms ?? [])]) forms.add(f);
+  const text = Array.from(sentences, (s) => s.hanzi).join('\n');
+  const pseudo = {} as Record<LevelIndex, string[]>;
+  for (let lv = 0; lv <= 6; lv++) {
+    const firsts = new Set<string>();
+    const mids = new Set<string>();
+    const lasts = new Set<string>();
+    for (const w of words) {
+      if (w.level !== lv) continue;
+      for (const f of [w.hanzi, ...(w.forms ?? [])]) {
+        const cps = [...f];
+        if (cps.length < 2 || !cps.every((c) => HAN.test(c))) continue;
+        firsts.add(cps[0]);
+        lasts.add(cps[cps.length - 1]);
+        mids.add(cps.length >= 3 ? cps[1] : cps[0]);
+      }
+    }
+    const pick = (set: Set<string>) => [...set].filter((c) => !PSEUDO_SKIP.has(c)).sort();
+    const F = pick(firsts);
+    const M = pick(mids);
+    const L = pick(lasts);
+    const out: string[] = [];
+    if (F.length && L.length && M.length) {
+      const rnd = seededRandom(0x5eed + lv);
+      const at = <T,>(a: T[]) => a[Math.floor(rnd() * a.length)];
+      const threeTarget = lv >= 4 ? Math.round(FALLBACK_PER_LEVEL * 0.25) : 0;
+      const seen = new Set<string>();
+      let n3 = 0;
+      for (let tries = 0; out.length < FALLBACK_PER_LEVEL && tries < 20_000; tries++) {
+        const three = n3 < threeTarget && rnd() < 0.5;
+        const cps = three ? [at(F), at(M), at(L)] : [at(F), at(L)];
+        const p = cps.join('');
+        if (seen.has(p) || new Set(cps).size < cps.length) continue;
+        seen.add(p);
+        let bad = text.includes(p);
+        for (let i = 0; i < cps.length && !bad; i++)
+          for (let j = i + 2; j <= cps.length && !bad; j++) if (forms.has(cps.slice(i, j).join(''))) bad = true;
+        if (bad) continue;
+        out.push(p);
+        if (three) n3++;
+      }
+    }
+    pseudo[lv as LevelIndex] = out;
+  }
+  return { pseudo };
+}
+
 function escapeRe(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -236,13 +331,18 @@ export async function loadContent(db: EngineDB, fetchFn: typeof fetch, base: str
 
   if (manifest) {
     try {
-      const [words, sentences, chars] = await Promise.all([
+      const placementFile = manifest.files.placement;
+      const [words, sentences, chars, placement] = await Promise.all([
         getJson<Word[]>(fetchFn, root + manifest.files.words),
         getJson<Sentence[]>(fetchFn, root + manifest.files.sentences),
         getJson<CharInfo[]>(fetchFn, root + manifest.files.chars).catch(() => [] as CharInfo[]),
+        placementFile
+          ? getJson<PlacementBank>(fetchFn, root + placementFile).catch(() => undefined)
+          : Promise.resolve(undefined),
       ]);
       if (!Array.isArray(words) || !Array.isArray(sentences)) throw new Error('bad pack');
       const row: PackRow = { key: 'current', manifest, words, sentences, chars, savedAt: Date.now() };
+      if (validBank(placement)) row.placement = placement;
       await db.pack.put(row).catch(() => undefined);
       return { pack: new ContentPack(row), source: 'network', stale: false };
     } catch {

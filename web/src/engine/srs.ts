@@ -10,14 +10,14 @@ import {
   type Grade as FsrsGrade,
 } from 'ts-fsrs';
 import { DAY_MS, DayCache } from './day';
-import type { AnswerEvent, Card, CardId, CardType, Exercise, Grade, Outcome, SeedData } from './types';
+import type { AnswerEvent, Card, CardId, CardType, Exercise, Grade, Outcome, PlacementResult, SeedData } from './types';
 
 export const RETENTION = 0.9;
 export const scheduler = fsrs({ request_retention: RETENTION, enable_short_term: true, enable_fuzz: false });
 const W = scheduler.parameters.w;
 
 export const CARD_TYPES: readonly CardType[] = ['recog', 'listen', 'cloze', 'speak', 'recall', 'write'];
-const KINDS = new Set(['review', 'peek', 'seed', 'verify', 'suspend', 'unsuspend', 'reset', 'talk']);
+const KINDS = new Set(['review', 'peek', 'seed', 'verify', 'suspend', 'unsuspend', 'reset', 'talk', 'placement']);
 
 /** Seconds per item used when an answer has no measured time (CONTRACTS §3 estimates). */
 export const EST_MS: Record<string, number> = {
@@ -42,6 +42,8 @@ export interface CardRec {
   suspended: boolean;
   seeded: boolean;
   verified: boolean;
+  /** Has at least one review or verify event (real answer history; placement never touches it). */
+  reviewed: boolean;
 }
 
 export interface WordRec {
@@ -81,6 +83,7 @@ export function splitCardId(id: string): { wordId: string; type: CardType } | nu
 }
 
 export const TALK_ID = /^[A-Za-z0-9_-]{1,32}:talk$/;
+export const PLACEMENT_ID = /^[A-Za-z0-9_-]{1,32}:placement$/;
 /** A chat counts at most this long toward minutes. */
 export const MAX_TALK_MS = 30 * 60_000;
 
@@ -93,7 +96,11 @@ export function isValidEvent(e: unknown): e is AnswerEvent {
     typeof x.ts === 'number' &&
     Number.isFinite(x.ts) &&
     typeof x.cardId === 'string' &&
-    (x.kind === 'talk' ? TALK_ID.test(x.cardId) : splitCardId(x.cardId) !== null) &&
+    (x.kind === 'talk'
+      ? TALK_ID.test(x.cardId)
+      : x.kind === 'placement'
+        ? PLACEMENT_ID.test(x.cardId)
+        : splitCardId(x.cardId) !== null) &&
     KINDS.has(x.kind)
   );
 }
@@ -111,6 +118,8 @@ export class SrsState {
   private readonly dayCache = new DayCache();
   /** Number of full replays done (for tests/diagnostics). */
   fullReplays = 0;
+  /** Latest finished level test (by (ts, id)) from any device. */
+  lastPlacement: PlacementResult | null = null;
 
   get size(): number {
     return this.events.length;
@@ -171,6 +180,7 @@ export class SrsState {
     this.byWord.clear();
     this.wordsRec.clear();
     this.days.clear();
+    this.lastPlacement = null;
     for (const e of this.events) this.apply(e);
   }
 
@@ -209,6 +219,7 @@ export class SrsState {
         suspended: false,
         seeded: false,
         verified: false,
+        reviewed: false,
       };
       this.cards.set(id, c);
       let m = this.byWord.get(wordId);
@@ -222,6 +233,11 @@ export class SrsState {
   }
 
   private apply(e: AnswerEvent): void {
+    if (e.kind === 'placement') {
+      const r = e.data as unknown as PlacementResult | undefined;
+      if (r && typeof r === 'object' && r.skills && typeof r.skills === 'object') this.lastPlacement = r;
+      return;
+    }
     if (e.kind === 'talk') {
       const s = this.dayStat(this.dayCache.get(e.ts));
       s.talks++;
@@ -247,6 +263,7 @@ export class SrsState {
         const c = this.ensureCard(id, wordId, type, e.ts);
         c.fsrs = scheduler.next(c.fsrs, new Date(e.ts), grade as FsrsGrade).card;
         c.lastReviewTs = e.ts;
+        c.reviewed = true;
         // "Yes, I still know it" verifies the seed even when a peek capped the grade at Hard.
         if (e.kind === 'verify') c.verified = !!e.data?.known && grade >= 2;
         const w = this.wordRec(wordId);
@@ -348,7 +365,8 @@ export function previewCard(c: FsrsCard | undefined, now: number): Record<Grade,
 export function outcomeGrade(card: Pick<Card, 'kind'>, o: Outcome): Grade {
   switch (o.kind) {
     case 'intro':
-      return o.known ? 4 : 3;
+      // "I know it" → Easy · "Rusty" (I know it but need to review it) → Hard: learning steps · "Learn it" → Good
+      return o.known ? (o.rusty ? 2 : 4) : 3;
     case 'flip':
       return clampGrade(o.grade);
     case 'verify':

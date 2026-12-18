@@ -1893,6 +1893,69 @@ def make_audio(entries: list[Entry], chosen: list[Sent], enabled: bool, R, verif
     R['audio_durations'] = [r[1] for r in results.values() if not r[3]]
 
 
+# ───────────────────────────── placement bank ─────────────────────────────
+
+PSEUDO_PER_LEVEL = 80
+PSEUDO_THREE_SHARE = {4: 0.25, 5: 0.3, 6: 0.3}   # share of three-character pseudowords at the higher levels
+# Pronouns, particles and suffixes read as a phrase ("他起", "小們"), not as a made-up word: never used.
+PSEUDO_SKIP_CHARS = set('我你妳您他她它牠們的了著過得地嗎呢吧啊呀哪兒子')
+
+
+def make_pseudowords(entries: list[Entry], banned: set[str], sentence_texts: list[str], simp_only: set[str],
+                     per_level: int = PSEUDO_PER_LEVEL) -> dict[int, list[str]]:
+    """Level-test pseudowords (types.ts PlacementBank): per level, Han strings recombined from characters of
+    that level's words — the first character from a word's first position, the next from another word's
+    second position (three-character ones take a middle character too) — rejected when any two- or
+    more-character piece of it is a list word/form or a dictionary headword (`banned`), when it appears
+    inside any sentence, or when it uses a Simplified-only character. Deterministic."""
+    import random
+    joined = '\n'.join(sentence_texts)
+    out: dict[int, list[str]] = {}
+    for lv in range(7):
+        words = sorted((e for e in entries if e.level == lv), key=lambda e: e.order)
+        firsts, lasts, mids = [], [], []
+        for e in words:
+            for f in [e.hanzi, *e.forms]:
+                if len(f) < 2 or not all(is_han(c) for c in f) or any(c in simp_only for c in f):
+                    continue
+                firsts.append(f[0])
+                lasts.append(f[-1])
+                mids.append(f[1] if len(f) >= 3 else f[0])
+        firsts, lasts, mids = (sorted(set(x) - PSEUDO_SKIP_CHARS) for x in (firsts, lasts, mids))
+        if not firsts or not lasts or not mids:
+            out[lv] = []
+            continue
+        rng = random.Random(f'placement-pseudo-{lv}')
+        three_target = round(per_level * PSEUDO_THREE_SHARE.get(lv, 0))
+        picked: list[str] = []
+        seen: set[str] = set()
+        n3 = 0
+        tries = 0
+        while len(picked) < per_level and tries < 200_000:
+            tries += 1
+            three = n3 < three_target and (len(picked) - n3 >= per_level - three_target or rng.random() < 0.5)
+            p = rng.choice(firsts) + (rng.choice(mids) if three else '') + rng.choice(lasts)
+            if p in seen or len(set(p)) < len(p):
+                continue
+            seen.add(p)
+            pieces = {p[i:j] for i in range(len(p)) for j in range(i + 2, len(p) + 1)}
+            if pieces & banned or p in joined:
+                continue
+            picked.append(p)
+            n3 += len(p) == 3
+        out[lv] = picked
+    return out
+
+
+def build_placement(entries: list[Entry], sents: dict, R) -> dict:
+    banned = {f for e in entries for f in [e.hanzi, *e.forms]}
+    banned |= set(Ctx.cedict) | set(Ctx.moe_words)
+    texts = sorted(sents)  # every validated sentence (a superset of the listed ones)
+    pseudo = make_pseudowords(entries, banned, texts, simplified_only_chars())
+    R['pseudo_counts'] = {lv: len(v) for lv, v in pseudo.items()}
+    return {'pseudo': {str(lv): v for lv, v in pseudo.items()}}
+
+
 # ───────────────────────────── output ─────────────────────────────
 
 def dumps(x) -> str:
@@ -1933,9 +1996,11 @@ def sentence_json(s: Sent, entries: list[Entry]) -> dict:
     return d
 
 
-def write_pack(words, sentences, chars, counts_levels, n_audio, R):
+def write_pack(words, sentences, chars, counts_levels, n_audio, R, placement=None):
     OUT.mkdir(parents=True, exist_ok=True)
     payload = {'words': dumps(words), 'sentences': dumps(sentences), 'chars': dumps(chars)}
+    if placement is not None:
+        payload['placement'] = dumps(placement)
     digest = hashlib.sha1(''.join(payload.values()).encode()).hexdigest()
     old = None
     mf = OUT / 'manifest.json'
@@ -1947,8 +2012,9 @@ def write_pack(words, sentences, chars, counts_levels, n_audio, R):
     today = dt.date.today().strftime('%Y.%m.%d')
     version, built = None, None
     if old and old.get('version', '').count('-') == 1 and old['version'] != 'fixture':
-        same = all((OUT / old['files'][k]).exists() and (OUT / old['files'][k]).read_text(encoding='utf-8') == payload[k]
-                   for k in payload)
+        same = set(old['files']) == set(payload) and all(
+            (OUT / old['files'][k]).exists() and (OUT / old['files'][k]).read_text(encoding='utf-8') == payload[k]
+            for k in payload)
         if same and old['counts'].get('audio') == n_audio:
             version, built = old['version'], old['built']
         elif old['version'].startswith(today + '-'):
@@ -2101,6 +2167,12 @@ def write_report(entries, words, sentences, chars, manifest, R):
     w(f"Flagged files ({len(R['audio_flagged'])}):\n")
     for k, t, why in R['audio_flagged']:
         w(f'- {k} {t}: {why}')
+    if R.get('pseudo_counts'):
+        w('\n## Level-test pseudowords\n')
+        w('`placement.<version>.json`: per level, Han strings recombined from characters of that level\'s words '
+          '(first + last position, three-character ones also a middle character), rejected when any 2+ character piece is '
+          'a list word/form, a CC-CEDICT or MOE headword, or appears in any validated sentence; Simplified-only characters '
+          'excluded. Counts: ' + ' · '.join(f'{LEVEL_NAMES[lv]} {n}' for lv, n in R['pseudo_counts'].items()) + '.\n')
     w('\n## Pack size\n')
     n, s = dir_size(OUT)
     w(f"`web/public/content`: **{mb(s)} in {n} files** (limits: 100 MB, 12,000 files).\n")
@@ -2282,7 +2354,9 @@ def main(argv=None):
     sentences = [sentence_json(s, entries) for s in chosen_list]
     n_audio = sum(1 for e in entries if e.audio) + sum(1 for s in chosen_list if s.audio)
     levels = [sum(1 for e in entries if e.level == i) for i in range(7)]
-    manifest = write_pack(words, sentences, chars, levels, n_audio, R)
+    print('placement bank …', flush=True)
+    placement = build_placement(entries, sents, R)
+    manifest = write_pack(words, sentences, chars, levels, n_audio, R, placement)
     write_report(entries, words, sentences, chars, manifest, R)
     n, s = dir_size(OUT)
     print(f"done: {len(words)} words, {len(sentences)} sentences, {len(chars)} chars, {n_audio} audio · "
