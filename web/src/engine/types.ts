@@ -26,7 +26,7 @@ export interface Manifest {
   levels: { index: LevelIndex; name: string; nameZh: string; words: number }[];
   counts: { words: number; sentences: number; chars: number; audio: number };
   /** Paths relative to `/content/`, e.g. "words.2026.12.18-1.json" (versioned names, so they can be cached forever). */
-  files: { words: string; sentences: string; chars: string };
+  files: { words: string; sentences: string; chars: string; /** Wave 2: placement item bank (pseudowords). */ placement?: string };
   /** URL prefix for audio. Word audio = `${audioBase}w/${wordId}.m4a`, sentence audio = `${audioBase}s/${sentenceId}.m4a`. */
   audioBase: string;
 }
@@ -125,6 +125,8 @@ export type CardType = 'recog' | 'listen' | 'cloze' | 'speak' | 'recall' | 'writ
 export type CardId = `${string}:${CardType}`;
 /** `${chatId}:talk` (chatId: 1–32 of A–Z a–z 0–9 _ -). Only for kind 'talk'. */
 export type TalkId = `${string}:talk`;
+/** `${placementId}:placement` (same id rule). Only for kind 'placement'. */
+export type PlacementId = `${string}:placement`;
 export type Grade = 1 | 2 | 3 | 4; // Again · Hard · Good · Easy
 
 export type EventKind =
@@ -135,7 +137,8 @@ export type EventKind =
   | 'suspend'
   | 'unsuspend'
   | 'reset'     // forget the card (back to New)
-  | 'talk';     // a finished Talk chat: cardId `${chatId}:talk`, data { scenario, messages }
+  | 'talk'      // a finished Talk chat: cardId `${chatId}:talk`, data { scenario, messages }
+  | 'placement'; // a finished level test: cardId `${placementId}:placement`, data: PlacementResult (bands; < 1 KB)
 
 export type Exercise = 'intro' | 'flip' | 'cloze' | 'listen' | 'speak' | 'write' | 'verify' | 'placement' | 'talk';
 
@@ -149,7 +152,7 @@ export interface AnswerEvent {
   deviceId: string;
   /** Milliseconds since epoch, device clock. */
   ts: number;
-  cardId: CardId | TalkId;
+  cardId: CardId | TalkId | PlacementId;
   kind: EventKind;
   /** kind 'review' only: the final grade (already capped at Hard if peeked). */
   grade?: Grade;
@@ -364,6 +367,13 @@ export interface Engine {
 
   progress(): Promise<Progress>;
 
+  /** Starts a level test, or resumes a paused one (unless `restart`). */
+  placement(opts?: { restart?: boolean }): Promise<Placement>;
+  /** A level test was started and not finished (offer "Resume level test"). */
+  placementInProgress(): boolean;
+  /** Latest finished level test from any device (also feeds Progress.skills). */
+  lastPlacement(): PlacementResult | null;
+
   /** Records a finished Talk chat (marks the Talk step done; counts its minutes). */
   recordTalk(chat: { chatId: string; scenario: string; messages: number; ms: number }): Promise<void>;
 
@@ -527,4 +537,71 @@ export interface Scenario {
   opening: string;
   /** Useful words (hanzi) to practise. */
   words: string[];
+}
+
+/* ───────────────────────── 6. Placement (level test, Wave 2) ───────────────────────── */
+
+/** `/content/placement.<version>.json` (built by content/build.py). */
+export interface PlacementBank {
+  /** Pseudowords per level: Han strings that look like words of that level but are not words
+   *  (checked against the list, CC-CEDICT and MOE). At least 60 per level. */
+  pseudo: Record<LevelIndex, string[]>;
+}
+
+/** Sections in order. Speaking is skipped automatically when /api/speech isn't configured. */
+export type PlacementSection = 'vocab' | 'reading' | 'listening' | 'speaking';
+
+export type PlacementItem =
+  /** "Do you know this word?" — hanzi only, no pinyin. May be a pseudoword (never revealed to the UI). */
+  | { kind: 'yesno'; id: string; section: 'vocab'; hanzi: string }
+  /** Pick the English meaning. vocab: a word (checks a "yes"); reading: a sentence. Hanzi only, no pinyin. */
+  | { kind: 'choice'; id: string; section: 'vocab' | 'reading'; hanzi: string; options: string[] }
+  /** Hear a sentence (or word), pick its meaning. `text` is only for the device-voice fallback; don't show it before answering. */
+  | { kind: 'listen'; id: string; section: 'listening'; audioUrl: string | null; text: string; options: string[] }
+  /** Read a sentence aloud (scored by /api/speech). */
+  | { kind: 'speak'; id: string; section: 'speaking'; target: string; syl: string[]; tones: Tone[] };
+
+export type PlacementAnswer =
+  | { kind: 'yesno'; yes: boolean; ms: number }
+  | { kind: 'choice'; index: number; ms: number; replays?: number }
+  | { kind: 'speak'; score: number; tones: number; ms: number }
+  /** "Not sure, skip": counts as not known / wrong. */
+  | { kind: 'skip' };
+
+export interface PlacementProgress {
+  section: PlacementSection;
+  /** 1-based, of `sections` (3 when speaking is skipped, else 4). */
+  sectionIndex: number;
+  sections: number;
+  /** 0–1 overall, for the progress bar (estimated; never goes backwards). */
+  fraction: number;
+  /** Rough minutes left. */
+  minutesLeft: number;
+}
+
+export interface PlacementResult {
+  id: string;
+  /** ISO time. */
+  finished: string;
+  skills: { vocab: SkillBand; reading: SkillBand; listening: SkillBand; speaking?: SkillBand };
+  /** Words seeded as known by this test. */
+  seeded: number;
+  /** Words counted as known now (seeded + already learned). */
+  knownWords: number;
+  /** New words start at this level. */
+  startLevel: LevelIndex;
+}
+
+export interface Placement {
+  readonly id: string;
+  progress(): PlacementProgress;
+  /** Next item, or null when the test is complete (then call finish()). */
+  next(): Promise<PlacementItem | null>;
+  answer(item: PlacementItem, a: PlacementAnswer): Promise<void>;
+  /** Ends the current section early ("I'm done with this part"). */
+  skipSection(): void;
+  /** Saves the test on this device; engine.placement() resumes it. */
+  pause(): Promise<void>;
+  /** Computes bands, writes 'seed' events (never deletes history) and one 'placement' event, returns the result. */
+  finish(): Promise<PlacementResult>;
 }

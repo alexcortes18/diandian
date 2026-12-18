@@ -25,6 +25,8 @@ import {
   type LevelProgress,
   type Manifest,
   type Outcome,
+  type Placement,
+  type PlacementResult,
   type Progress,
   type Sentence,
   type Session,
@@ -362,6 +364,18 @@ class EngineImpl implements Engine {
       faded: before !== 'none' && after === 'none',
       again: learning && due - now <= LEARN_AHEAD_MS,
     };
+  }
+
+  /* ───────────── placement (stub until Wave 2 lands) ───────────── */
+
+  async placement(): Promise<Placement> {
+    throw new Error('The level test is not built yet.');
+  }
+  placementInProgress(): boolean {
+    return false;
+  }
+  lastPlacement(): PlacementResult | null {
+    return null;
   }
 
   /* ───────────── talk ───────────── */

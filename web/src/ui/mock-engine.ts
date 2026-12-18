@@ -335,6 +335,9 @@ export function createMockEngine(opts: MockOptions = {}): Engine {
       return `${manifest.audioBase}${'tokens' in item ? 's' : 'w'}/${item.id}.m4a`;
     },
     tokenize: (text) => [{ t: text }],
+    async placement() { throw new Error('The level test is not built yet.'); },
+    placementInProgress: () => false,
+    lastPlacement: () => null,
     async recordTalk() { await wait(undefined); },
     today,
     session,

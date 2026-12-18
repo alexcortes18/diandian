@@ -165,3 +165,17 @@ Speaking without a speech key: the screen still records and plays back your voic
 - Screens get the engine from a React context. Until B's `createEngine()` is merged, use `src/ui/mock-engine.ts` (C's own mock of `Engine`, built on the fixture pack). The orchestrator swaps it for the real engine at integration.
 - Fonts: system only (`-apple-system`, `PingFang TC`, `Noto Sans TC` fallback); no web-font downloads, so the app works offline.
 - Pinyin sits under the hanzi (`ruby-position: under`), tone-colored; zhuyin optional.
+
+## 7. Sign-in and the level test (Wave 2, Alex's request 2026-12-18)
+
+**First screen = sign-in only.** If the device is signed in, the app opens straight on Today (Home). No other first-run screens.
+- Sign-in = the personal access code (password field). It's checked with `GET /api/status`: 200 → signed in (`settings.accessCode` saved, `onboarded: true`), then `engine.sync()` restores history from other devices; 401 → "That code isn't right"; network error / 404 (offline, or the local preview without `/api`) → offer "Continue offline" (signed in on this device only; the code is checked again later).
+- Settings shows "Signed in" with **Sign out** (forgets the code on this device and returns to sign-in; local answers stay on the device).
+- No name or account fields: the code is the account. Optional name stays in Settings.
+
+**Level test (07 Placement → 08 Results), about 25 minutes, pausable, can be retaken any time.**
+- Entry points: a "Find my level · 25 min" card at the top of Today while no test has been finished; "Resume level test" there while one is paused; **Retake level test** in Settings and in Progress.
+- Sections (architecture §g): 1 Vocabulary (yes/no with ~25% pseudowords from `placement.json`, plus a meaning check on ~20% of yes answers; adaptive, EAP on θ; stop at SE < 0.30 or 60 items), 2 Reading (sentence → pick the English meaning; adaptive by level), 3 Listening (hear a sentence → pick the meaning; 2-down-1-up staircase; one replay allowed), 4 Speaking (6 read-aloud sentences across levels; only when `/api/status` says speech is configured, otherwise skipped and the band stays unknown).
+- Always hanzi only (no pinyin, no peeking) during the test. "Not sure, skip" on every item.
+- Finish writes `seed` events per architecture §g (P(known) ≥ 0.90 → Review S 30 d spread over 60 days, unverified; 0.60–0.90 → S 7 d within 14 days; below → frontier) and one `placement` event with the result, so bands and seeds sync to every device. Never touches cards that already have reviews. Retaking only adds or adjusts unverified seeds.
+- Results (08): skill bands (Listening / Reading / Speaking, plus Vocabulary), "≈ N words you already know", "You start at <level>", button "Start learning".
