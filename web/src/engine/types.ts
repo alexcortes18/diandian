@@ -310,12 +310,7 @@ export interface LevelProgress {
   total: number;
 }
 
-/** CEFR band. TOCFL → CEFR: Novice 1–2 → Pre-A1, Level 1 → A1, 2 → A2, 3 → B1, 4 → B2, 5 → C1; above Level 5 → C2 (shown "C1+" when the evidence can't separate C2). */
-export type Cefr = 'Pre-A1' | 'A1' | 'A2' | 'B1' | 'B2' | 'C1' | 'C2';
-/** The four CEFR skills the Level page shows. */
-export type Skill = 'listening' | 'reading' | 'speaking' | 'writing';
-
-export interface SkillBand { level: LevelIndex; label: string; measured: string /* ISO */; /** CEFR band (Level page). */ cefr?: Cefr; /** Ability estimate on the level scale, and its standard error (level test). */ theta?: number; se?: number }
+export interface SkillBand { level: LevelIndex; label: string; measured: string /* ISO */; /** Ability estimate on the level scale, and its standard error (level test). */ theta?: number; se?: number }
 
 export interface Progress {
   levels: LevelProgress[];
@@ -328,7 +323,7 @@ export interface Progress {
   /** Cards due on each of the next 7 study days (index 0 = today). */
   forecast: number[];
   /** From placement / checkpoint tests (Wave 2). */
-  skills: { listening?: SkillBand; reading?: SkillBand; speaking?: SkillBand; writing?: SkillBand };
+  skills: { listening?: SkillBand; reading?: SkillBand; speaking?: SkillBand };
 }
 
 export interface SyncResult {
@@ -384,16 +379,12 @@ export interface Engine {
 
   progress(): Promise<Progress>;
 
-  /** Starts a level test for the given skills (default all four), or resumes a paused one (unless `restart`). */
-  placement(opts?: { restart?: boolean; skills?: Skill[] }): Promise<Placement>;
+  /** Starts a level test, or resumes a paused one (unless `restart`). */
+  placement(opts?: { restart?: boolean }): Promise<Placement>;
   /** A level test was started and not finished (offer "Resume level test"). */
   placementInProgress(): boolean;
   /** Latest finished level test from any device (also feeds Progress.skills). */
   lastPlacement(): PlacementResult | null;
-  /** Every finished test (any device), oldest first — the Level page's history. */
-  placementHistory(): PlacementResult[];
-  /** Latest band per skill across all tests (a per-skill retest replaces only that skill). */
-  skillLevels(): Partial<Record<Skill | 'vocab', SkillBand>>;
 
   /** Records a finished Talk chat (marks the Talk step done; counts its minutes). */
   recordTalk(chat: { chatId: string; scenario: string; messages: number; ms: number }): Promise<void>;
@@ -567,13 +558,10 @@ export interface PlacementBank {
   /** Pseudowords per level: Han strings that look like words of that level but are not words
    *  (checked against the list, CC-CEDICT and MOE). At least 60 per level. */
   pseudo: Record<LevelIndex, string[]>;
-  /** Simplified → Traditional for every character in the pack's sentences that differs (OpenCC), so dictation
-   *  answers typed with a Simplified keyboard still score. */
-  s2t?: Record<string, string>;
 }
 
 /** Sections in order. Speaking is skipped automatically when /api/speech isn't configured. */
-export type PlacementSection = 'vocab' | 'reading' | 'listening' | 'speaking' | 'writing';
+export type PlacementSection = 'vocab' | 'reading' | 'listening' | 'speaking';
 
 export type PlacementItem =
   /** "Do you know this word?" — hanzi only, no pinyin. May be a pseudoword (never revealed to the UI). */
@@ -583,20 +571,12 @@ export type PlacementItem =
   /** Hear a sentence (or word), pick its meaning. `text` is only for the device-voice fallback; don't show it before answering. */
   | { kind: 'listen'; id: string; section: 'listening'; audioUrl: string | null; text: string; options: string[] }
   /** Read a sentence aloud (scored by /api/speech). */
-  | { kind: 'speak'; id: string; section: 'speaking'; target: string; syl: string[]; tones: Tone[] }
-  /** Writing: hear a sentence, type it in Chinese (IME). `text` only for the device-voice fallback. */
-  | { kind: 'dictation'; id: string; section: 'writing'; audioUrl: string | null; text: string; /** Han characters expected. */ length: number }
-  /** Writing: put the shuffled word tiles in order to make the sentence that means `en`. */
-  | { kind: 'order'; id: string; section: 'writing'; tiles: string[]; en: string };
+  | { kind: 'speak'; id: string; section: 'speaking'; target: string; syl: string[]; tones: Tone[] };
 
 export type PlacementAnswer =
   | { kind: 'yesno'; yes: boolean; ms: number }
   | { kind: 'choice'; index: number; ms: number; replays?: number }
   | { kind: 'speak'; score: number; tones: number; ms: number }
-  /** Dictation answer as typed (Simplified input is normalized to Traditional before scoring). */
-  | { kind: 'typed'; text: string; ms: number; replays?: number }
-  /** Word-order answer: tile indices in the chosen order. */
-  | { kind: 'order'; order: number[]; ms: number }
   /** "Not sure, skip": counts as not known / wrong. */
   | { kind: 'skip' };
 
@@ -615,8 +595,7 @@ export interface PlacementResult {
   id: string;
   /** ISO time. */
   finished: string;
-  /** Only the skills this test covered (a per-skill retest covers one). `vocab` comes with reading. */
-  skills: { vocab?: SkillBand; reading?: SkillBand; listening?: SkillBand; speaking?: SkillBand; writing?: SkillBand };
+  skills: { vocab: SkillBand; reading: SkillBand; listening: SkillBand; speaking?: SkillBand };
   /** Words seeded as known by this test. */
   seeded: number;
   /** Words counted as known now (seeded + already learned). */
