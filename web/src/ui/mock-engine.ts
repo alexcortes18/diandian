@@ -1,8 +1,8 @@
 // In-memory Engine on the 15-word fixture pack, so every screen works in `npm run dev` before the real
 // engine (src/engine, agent B) is wired in. Believable, not exact: a simplified scheduler stands in for FSRS.
 import type {
-  Card, CardId, CardType, CharInfo, Engine, Grade, GradeResult, LevelIndex, Manifest, Outcome, PlacementResult, Progress, Sentence, Session,
-  SessionMode, SessionSummary, Settings, Support, SyncResult, TodayPlan, Token, Tone, Word, WordState,
+  Card, CardId, CardType, CharInfo, Deck, Engine, FunStats, Grade, GradeResult, LevelIndex, Manifest, MatchRound, Outcome, PlacementResult,
+  Progress, Sentence, Session, SessionMode, SessionSummary, Settings, Support, SyncResult, TodayPlan, Token, Tone, Word, WordState,
 } from '../engine/types';
 import { LEVEL_NAMES } from '../engine/types';
 import { fixtureChars, fixtureManifest, fixtureSentences, fixtureWords } from '../fixtures/pack';
@@ -13,7 +13,7 @@ import { skillLevelsOf } from '../engine/cefr';
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 type CState = 'new' | 'learning' | 'review' | 'relearning';
 interface MCard { id: CardId; wordId: string; type: CardType; state: CState; due: number; S: number; last: number; suspended: boolean; reps: number }
-interface Answered { ts: number; ms: number; mode: SessionMode; type: CardType; grade: Grade; intro: boolean; wordId: string }
+interface Answered { ts: number; ms: number; mode: SessionMode; type: CardType; grade: Grade; intro: boolean; wordId: string; xp: number; combo: number }
 
 export interface MockOptions {
   now?: () => number;
@@ -110,10 +110,14 @@ export function createMockEngine(opts: MockOptions = {}): Engine {
     put('w00008', 'recog', 'review', 4.5, -0.2); put('w00008', 'listen', 'review', 2.2, -0.1);
     put('w00011', 'recog', 'learning', 0.4, -0.01);
     put('w00007', 'recog', 'review', 2.5, -0.4);
+    // Cards (§10): tone and recall cards, so every card kind shows up in the first session
+    put('w00006', 'recog', 'review', 9, 3); put('w00006', 'tone', 'review', 3, -0.1);
+    put('w00012', 'recog', 'review', 7, 2); put('w00012', 'recall', 'review', 4, -0.1);
+    put('w00013', 'recog', 'review', 16, 6); put('w00013', 'recall', 'review', 12, -0.1);
     // earlier today: a few reviews (≈ 6 min)
     const t0 = today0() + 3 * HOUR;
     ['w00003', 'w00004', 'w00001', 'w00002', 'w00005', 'w00003'].forEach((w, i) =>
-      answers.push({ ts: t0 + i * MIN, ms: 7000 + i * 9000, mode: 'review', type: 'recog', grade: 3, intro: false, wordId: w }));
+      answers.push({ ts: t0 + i * MIN, ms: 7000 + i * 9000, mode: 'review', type: 'recog', grade: 3, intro: false, wordId: w, xp: 10, combo: i + 1 }));
   }
 
   /* ── scheduling (simplified FSRS stand-in) ── */
@@ -156,13 +160,62 @@ export function createMockEngine(opts: MockOptions = {}): Engine {
   const sentenceOf = (w: Word) => w.sentences.map((id) => sentById.get(id)).find(Boolean);
   const recogS = (wordId: string) => { const c = cards.get(`${wordId}:recog` as CardId); return c && c.state === 'review' ? c.S : 0; };
 
-  function buildCard(id: CardId, intro: boolean): Card | null {
+  const hanCount = (w: Word) => [...w.hanzi].filter((c) => /\p{Script=Han}/u.test(c)).length;
+  /** Look-alike score: shares a character, then same length. */
+  const likeness = (a: Word, b: Word) => ([...b.hanzi].some((c) => a.hanzi.includes(c)) ? 2 : 0) + ([...a.hanzi].length === [...b.hanzi].length ? 1 : 0);
+  /** The Cards ladder (§10): which kind a due card is shown as. `avoid` = the kind shown last. */
+  function cardsKind(id: CardId, avoid: Card['kind'] | null, seed: number): Card['kind'] {
+    const [wordId, type] = id.split(':') as [string, CardType];
+    const word = wordById.get(wordId)!;
+    const c = cards.get(id);
+    const S = c && c.state === 'review' ? c.S : 0;
+    const pick = (opts: Card['kind'][]) => { const ok = opts.filter((k) => k !== avoid); const list = ok.length ? ok : opts; return list[seed % list.length]; };
+    switch (type) {
+      case 'recog': return S < 1 ? 'flip' : S <= 7 ? pick(['meaning', 'flip']) : (seed % 5 === 0 && avoid !== 'flip' ? 'flip' : pick(['meaning']));
+      case 'listen': return pick(['listenpick', 'listen']);
+      case 'tone': return 'tone';
+      case 'recall': {
+        // ④, alternating with ⑦ (by review count) once recall S ≥ 10 d on multi-character words
+        if (S < 10 || hanCount(word) < 2) return 'reverse';
+        const k = (c?.reps ?? 0) % 2 ? 'build' : 'reverse';
+        return k === avoid ? (k === 'build' ? 'reverse' : 'build') : k;
+      }
+      case 'cloze': return 'cloze';
+      case 'speak': return 'speak';
+      default: return 'flip';
+    }
+  }
+
+  function buildCard(id: CardId, intro: boolean, kind?: Card['kind']): Card | null {
     const [wordId, type] = id.split(':') as [string, CardType];
     const word = wordById.get(wordId);
     if (!word) return null;
     const sentence = sentenceOf(word);
     const seed = hash(id) + answers.length;
     if (intro) return { kind: 'intro', cardId: id, word, sentence };
+    const like = (n = 3) => shuffle(words.filter((w) => w.id !== word.id && w.hanzi !== word.hanzi), seed)
+      .sort((a, b) => likeness(word, b) - likeness(word, a)).slice(0, n);
+    switch (kind) {
+      case 'meaning': {
+        const right = word.meanings[0] ?? word.hanzi;
+        const others = like(12).map((w) => w.meanings[0]).filter((m) => m && m !== right);
+        const options = shuffle([right, ...[...new Set(others)].slice(0, 3)], seed + 3);
+        return { kind: 'meaning', cardId: id, word, options, answer: options.indexOf(right) };
+      }
+      case 'reverse': return { kind: 'reverse', cardId: id, word, options: shuffle([word, ...like()], seed + 4) };
+      case 'listenpick': return { kind: 'listenpick', cardId: id, word, audioUrl: engine.audioUrl(word), options: shuffle([word, ...like()], seed + 5) };
+      case 'tone': return { kind: 'tone', cardId: id, word };
+      case 'build': {
+        const own = [...word.hanzi].filter((c) => /\p{Script=Han}/u.test(c));
+        const pool = shuffle([...new Set(words.flatMap((w) => [...w.hanzi]).filter((c) => /\p{Script=Han}/u.test(c) && !own.includes(c)))], seed);
+        return { kind: 'build', cardId: id, word, tiles: shuffle([...own, ...pool.slice(0, own.length >= 3 ? 3 : 4)], seed + 6) };
+      }
+      case 'flip': {
+        const c = cards.get(`${wordId}:recog` as CardId);
+        return { kind: 'flip', cardId: `${wordId}:recog` as CardId, word, sentence, isNew: !c || c.state === 'new' || c.state === 'learning', intervals: intervalsFor(c) };
+      }
+      default: break;
+    }
     if (type === 'recog') {
       const c = cards.get(id);
       return { kind: 'flip', cardId: id, word, sentence, isNew: !c || c.state === 'new' || c.state === 'learning', intervals: intervalsFor(c) };
@@ -198,8 +251,19 @@ export function createMockEngine(opts: MockOptions = {}): Engine {
         if (o.score < 75 || o.tones < 0.8) return 2;
         if (o.score < 90) return 3;
         return o.tones >= 1 ? 4 : 3;
+      case 'tone': {
+        const want = card.word.tones;
+        const idx = want.map((t, i) => (t ? i : -1)).filter((i) => i >= 0);
+        const wrong = idx.filter((i) => o.picked[i] !== want[i]).length;
+        if (!wrong) return 3;
+        return idx.length >= 2 && wrong === 1 ? 2 : 1;
+      }
+      case 'build': return !o.correct || o.mistakes >= 2 ? 1 : o.mistakes === 1 ? 2 : 3;
       case 'choice':
         if (!o.correct) return 1;
+        if (card.kind === 'meaning' || card.kind === 'reverse' || card.kind === 'listenpick') {
+          return o.ms > 10_000 || (o.replays ?? 0) >= 2 || o.slow ? 2 : 3;
+        }
         if (card.kind === 'listen') {
           if ((o.replays ?? 0) >= 2 || o.slow) return 2;
           if ((o.replays ?? 0) === 0 && o.ms < 3000) return 4;
@@ -224,7 +288,7 @@ export function createMockEngine(opts: MockOptions = {}): Engine {
 
   async function today(): Promise<TodayPlan> {
     const t = todays();
-    const revDone = t.filter((a) => a.mode === 'review').length;
+    const revDone = t.filter((a) => a.mode === 'review' || (a.mode === 'cards' && !a.intro)).length;
     const intros = t.filter((a) => a.intro && a.grade === 3).length;
     const speakDone = t.filter((a) => a.mode === 'speaking').length;
     const due = dueCards().length;
@@ -258,11 +322,45 @@ export function createMockEngine(opts: MockOptions = {}): Engine {
   }
 
   /* ── sessions ── */
-  async function session(mode: SessionMode): Promise<Session> {
+  /** Cards (§10): the queue for a deck. Due cards (one per word first) interleaved with intros, 1 intro per 3 reviews. */
+  function cardsQueue(deck: Deck, size?: number): { id: CardId; intro: boolean }[] {
+    const all = ['recog', 'listen', 'cloze', 'tone', 'recall'] as CardType[];
+    const out: { id: CardId; intro: boolean }[] = [];
+    const seen = new Set<string>();
+    const add = (id: CardId, intro = false) => { if (!seen.has(id)) { seen.add(id); out.push({ id, intro }); } };
+    if (deck.kind === 'today') {
+      const due: MCard[] = [];
+      const firstPerWord = new Set<string>();
+      for (const c of dueCards(all)) if (!firstPerWord.has(c.wordId)) { firstPerWord.add(c.wordId); due.push(c); }
+      for (const c of dueCards(all)) if (!due.includes(c)) due.push(c);
+      const intros = todays().filter((a) => a.intro).length;
+      const fresh = newWords().slice(0, Math.max(0, Math.min(settings.newPerDay, 3 * settings.newPerDay - intros)));
+      let d = 0, n = 0;
+      while (d < due.length || n < fresh.length) {
+        for (let k = 0; k < 3 && d < due.length; k++) add(due[d++].id);
+        if (n < fresh.length) add(`${fresh[n++].id}:recog` as CardId, true);
+      }
+    } else {
+      const pool = deck.kind === 'red' ? words.filter((w) => marks.get(w.id)?.known === false).sort((a, b) => markRank(a.id) - markRank(b.id))
+        : deck.kind === 'level' ? words.filter((w) => w.level === deck.level)
+        : words.filter((w) => w.topic === deck.topic);
+      for (const w of pool) {
+        const types = all.filter((t) => { const c = cards.get(`${w.id}:${t}` as CardId); return c && c.state !== 'new' && !c.suspended; });
+        if (!types.length) { add(`${w.id}:recog` as CardId, true); continue; }
+        // the most due card of the word
+        const best = types.map((t) => cards.get(`${w.id}:${t}` as CardId)!).sort((a, b) => a.due - b.due)[0];
+        add(best.id);
+      }
+    }
+    return out.slice(0, size ?? 100);
+  }
+
+  async function session(mode: SessionMode, opts: { deck?: Deck; size?: number } = {}): Promise<Session> {
     const sid = `mock-${++sessionCount}`;
     const queue: { id: CardId; intro: boolean }[] = [];
     const used = new Set<string>();
     const add = (id: CardId, intro = false) => { if (!used.has(id)) { used.add(id); queue.push({ id, intro }); } };
+    if (mode === 'cards') cardsQueue(opts.deck ?? { kind: 'today' }, opts.size).forEach((q) => add(q.id, q.intro));
     if (mode === 'review' || mode === 'mixed') {
       // interleave types, one card per word (sibling burying)
       const seen = new Set<string>();
@@ -282,8 +380,10 @@ export function createMockEngine(opts: MockOptions = {}): Engine {
       const pool = words.filter((w) => recogS(w.id) >= 2);
       (pool.length ? pool : words).slice(0, 8).forEach((w) => add(`${w.id}:listen` as CardId));
     }
+    if (opts.size && mode !== 'cards') queue.splice(opts.size);
     const planned = queue.length;
-    let pos = 0, extra = 0, done = 0, correct = 0, newCount = 0;
+    let pos = 0, extra = 0, done = 0, correct = 0, newCount = 0, xp = 0, combo = 0, bestCombo = 0;
+    let lastKind: Card['kind'] | null = null;
     const faded: string[] = [], hardest: string[] = [];
     let ms = 0;
 
@@ -295,8 +395,9 @@ export function createMockEngine(opts: MockOptions = {}): Engine {
       async next() {
         while (pos < queue.length) {
           const q = queue[pos];
-          const card = buildCard(q.id, q.intro);
-          if (card) return wait(card);
+          const kind = mode === 'cards' && !q.intro ? cardsKind(q.id, lastKind, hash(q.id) + done) : undefined;
+          const card = buildCard(q.id, q.intro, kind);
+          if (card) { lastKind = card.kind; return wait(card); }
           pos++;
         }
         return wait(null);
@@ -310,7 +411,7 @@ export function createMockEngine(opts: MockOptions = {}): Engine {
         peekedSince.delete(wordId);
         const mk = marks.get(wordId);
         if (mk && !mk.known && grade >= 3 && !(outcome.kind === 'intro' && !outcome.known)) marks.set(wordId, { known: true, ts: mk.ts });
-        const id = card.kind === 'intro' ? (`${wordId}:recog` as CardId) : card.cardId;
+        const id = card.kind === 'intro' || card.kind === 'flip' ? (`${wordId}:recog` as CardId) : card.cardId;
         const before = support(wordId);
         const prev = cards.get(id);
         const next = schedule(prev, grade, at);
@@ -318,7 +419,15 @@ export function createMockEngine(opts: MockOptions = {}): Engine {
         cards.set(id, { id, wordId, type, state: next.state, S: next.S, due: next.due, last: at, suspended: false, reps: (prev?.reps ?? 0) + 1 });
         const answerMs = 'ms' in outcome ? outcome.ms : 20_000;
         ms += Math.min(answerMs, 60_000);
-        answers.push({ ts: at, ms: answerMs, mode, type, grade, intro: card.kind === 'intro', wordId });
+        // XP (§10): 10 per correct (+5 at combo ≥ 5), 15 per new word learned, 2 per wrong answer.
+        const isIntro = card.kind === 'intro';
+        const right = grade >= 3 || capped;
+        let gain = 0;
+        if (isIntro) gain = outcome.kind === 'intro' && !outcome.known ? 15 : 0;
+        else if (right) { combo++; bestCombo = Math.max(bestCombo, combo); gain = 10 + (combo >= 5 ? 5 : 0); }
+        else { combo = 0; gain = 2; }
+        xp += gain;
+        answers.push({ ts: at, ms: answerMs, mode, type, grade, intro: isIntro, wordId, xp: gain, combo });
         unsynced++;
         done++;
         if (grade >= 3) correct++;
@@ -334,7 +443,7 @@ export function createMockEngine(opts: MockOptions = {}): Engine {
         return wait<GradeResult>({ grade, capped, due: next.due, interval: shortInterval(next.due - at), faded: fadedNow, again });
       },
       finish(): SessionSummary {
-        return { mode, answered: done, correct, newWords: newCount, faded: [...faded], minutes: Math.round((ms / MIN) * 10) / 10, hardest: [...hardest] };
+        return { mode, answered: done, correct, newWords: newCount, faded: [...faded], minutes: Math.round((ms / MIN) * 10) / 10, hardest: [...hardest], xp, bestCombo };
       },
     });
   }
@@ -404,7 +513,7 @@ export function createMockEngine(opts: MockOptions = {}): Engine {
         const intros = todays().filter((a) => a.intro).length;
         if (intros < 3 * settings.newPerDay) {
           cards.set(id, { id, wordId, type: 'recog', state: 'review', S: 15, due: at + 15 * DAY, last: at, suspended: false, reps: 1 });
-          answers.push({ ts: at, ms: 0, mode: 'new', type: 'recog', grade: 4, intro: true, wordId });
+          answers.push({ ts: at, ms: 0, mode: 'new', type: 'recog', grade: 4, intro: true, wordId, xp: 0, combo: 0 });
         }
       } else if (!known && c && c.state !== 'new') {
         peekedSince.add(wordId);
@@ -435,6 +544,30 @@ export function createMockEngine(opts: MockOptions = {}): Engine {
     async recordTalk() { await wait(undefined); },
     today,
     session,
+    matchRound(n = 5): MatchRound | null {
+      const ids: string[] = [];
+      for (let i = answers.length - 1; i >= 0 && ids.length < n; i--) {
+        const w = wordById.get(answers[i].wordId);
+        if (w && w.meanings[0] && !ids.includes(w.id)) ids.push(w.id);
+      }
+      if (ids.length < 3) return null;
+      return { pairs: ids.map((id) => { const w = wordById.get(id)!; return { wordId: id, hanzi: w.hanzi, meaning: w.meanings[0] }; }) };
+    },
+    fun(): FunStats {
+      const t = todays();
+      let best = 0;
+      for (const a of t) best = Math.max(best, a.combo);
+      const wk = week();
+      const dow = (new Date(today0()).getDay() + 6) % 7;
+      let streak = t.length ? 1 : 0;
+      for (let i = dow - 1; i >= 0 && wk[i]; i--) streak++;
+      return { xpToday: t.reduce((x, a) => x + a.xp, 0), xpTotal: 1840 + answers.reduce((x, a) => x + a.xp, 0), streakDays: streak, bestComboToday: best };
+    },
+    topics() {
+      const m = new Map<string, number>();
+      for (const w of words) if (w.topic) m.set(w.topic, (m.get(w.topic) ?? 0) + 1);
+      return [...m].map(([topic, n]) => ({ topic, words: n })).sort((a, b) => b.words - a.words);
+    },
     supportFor: support,
     async peek(wordId) {
       peeks.set(wordId, [...(peeks.get(wordId) ?? []), now()]);

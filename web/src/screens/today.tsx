@@ -1,5 +1,6 @@
 // 01 Today: minutes, the 4-step plan, week dots, Continue. On a wide Mac the current step runs in the
 // D1 side panel next to the plan.
+import { useState } from 'react';
 import { SCENARIOS } from '../../api/_scenarios';
 import { bandText, SKILL_NAME } from '../engine/cefr';
 import type { PlanStep, Progress, Scenario, TodayPlan } from '../engine/types';
@@ -45,12 +46,14 @@ export function TodayScreen() {
   const plan = useEngineQuery((e) => e.today());
   const prog = useEngineQuery((e) => e.progress());
   const wide = useMedia(WIDE);
+  const [panelRun, setPanelRun] = useState(0);
   const p = plan.data;
   if (!p) return <div className="page" aria-busy="true" />;
 
   const scenario = scenarioOfDay(p.day);
   const now = p.steps.find((s) => s.status === 'now');
-  const panelMode = now && now.id !== 'talk' ? now.id : null;
+  // Review and New words run as one Cards session (§10).
+  const panelMode = now && now.id !== 'talk' ? (now.id === 'review' || now.id === 'new' ? 'cards' : now.id) : null;
   const open = (s: PlanStep) => { if (s.available) navigate(stepHash(s.id, scenario?.key)); };
 
   const page = <TodayPage plan={p} progress={prog.data} scenario={scenario} now={now} onOpen={open} />;
@@ -60,11 +63,18 @@ export function TodayScreen() {
       {page}
       <aside className="today-panel" aria-label="Current step">
         {panelMode
-          ? <SessionScreen key={panelMode} mode={panelMode} panel />
+          ? <SessionScreen key={`${panelMode}:${panelRun}`} mode={panelMode} panel onFinished={panelMode === 'cards' ? () => setPanelRun((n) => n + 1) : undefined} />
           : <div className="panel-empty"><b>{now ? 'Talk is next' : 'Done for today'}</b><span>{now ? 'Open Talk to finish the plan.' : 'Everything on the plan is done. 很好！'}</span></div>}
       </aside>
     </div>
   );
+}
+
+/** The primary button: "Start cards" / "Continue cards" while Review or New words is next (§10). */
+function cardsLabel(plan: TodayPlan, now: PlanStep): string {
+  if (now.id !== 'review' && now.id !== 'new') return `Continue · ${now.title}`;
+  const started = plan.steps.some((s) => (s.id === 'review' || s.id === 'new') && s.done > 0);
+  return started ? 'Continue cards' : 'Start cards';
 }
 
 function TodayPage({ plan, progress, scenario, now, onOpen }: {
@@ -72,6 +82,7 @@ function TodayPage({ plan, progress, scenario, now, onOpen }: {
 }) {
   const settings = useSettings();
   const engine = useEngine();
+  const fun = engine.fun();
   const d = new Date();
   const dow = (d.getDay() + 6) % 7;
   const skills = { ...engine.skillLevels(), ...(progress?.skills ?? {}) };
@@ -96,7 +107,15 @@ function TodayPage({ plan, progress, scenario, now, onOpen }: {
       <LevelTestCard />
 
       <div className="today-card">
-        <div className="lbl">Today</div>
+        <div className="lbl today-lbl">
+          <span>Today</span>
+          {(fun.streakDays > 0 || fun.xpToday > 0) && (
+            <span className="today-fun" aria-label={`${fun.streakDays}-day streak, ${fun.xpToday} XP today`}>
+              {fun.streakDays > 0 && <><span aria-hidden="true">🔥</span> {fun.streakDays}-day streak</>}
+              {fun.streakDays > 0 && ' · '}<span className="num">{fun.xpToday}</span> XP
+            </span>
+          )}
+        </div>
         <div className="big num">{plan.minutesDone} <span>of {plan.minutesPlanned} min</span></div>
         <ProgressBar value={plan.minutesPlanned ? plan.minutesDone / plan.minutesPlanned : 0} label="Minutes today" />
       </div>
@@ -127,7 +146,7 @@ function TodayPage({ plan, progress, scenario, now, onOpen }: {
         </div>
         <div className="cta-dock">
           {now
-            ? <Button onClick={() => onOpen(now)}>Continue · {now.title}</Button>
+            ? <Button onClick={() => onOpen(now)}>{cardsLabel(plan, now)}</Button>
             : <Button onClick={() => navigate('#/summary')}>Done for today</Button>}
         </div>
       </div>

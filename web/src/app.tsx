@@ -7,6 +7,7 @@ import { MAC, useMedia } from './ui/media';
 import { Sidebar, Tabbar, type TabKey } from './ui/nav';
 import { WordBubbleProvider } from './ui/ruby';
 import { navigate, useRoute, type Route } from './ui/router';
+import { CardsSession } from './screens/cards-session';
 import { LevelScreen } from './screens/level';
 import { PlacementScreen } from './screens/placement';
 import { PracticeScreen } from './screens/practice';
@@ -97,7 +98,7 @@ export function Shell() {
   return (
     <div className={`shell${mac ? ' has-nav' : ''}`}>
       {mac && <Sidebar active={tab} onSearch={() => setSearch(true)} />}
-      <main className="main" key={route.name === 'session' ? key : route.name}>{screen}</main>
+      <main className="main" key={route.name === 'session' || route.name === 'cards' ? key : route.name}>{screen}</main>
       {!mac && hasTabbar(route) && <Tabbar active={tab === 'settings' ? null : tab} />}
       {search && <SearchOverlay onClose={() => setSearch(false)} />}
     </div>
@@ -112,6 +113,7 @@ function Screen({ route }: { route: Route }) {
     case 'progress': return <ProgressScreen />;
     case 'settings': return <SettingsScreen />;
     case 'session': return <SessionScreen key={route.mode} mode={route.mode} />;
+    case 'cards': return <CardsSession key={JSON.stringify(route.deck)} deck={route.deck} />;
     case 'word': return <WordScreen key={route.id + (route.say ? ':say' : '')} id={route.id} say={route.say} />;
     case 'summary': return <SummaryScreen />;
     case 'level': return <LevelScreen />;

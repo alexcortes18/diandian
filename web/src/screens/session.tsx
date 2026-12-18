@@ -7,6 +7,8 @@ import { useEngine } from '../ui/engine-context';
 import { Icon } from '../ui/icons';
 import { goBack, navigate } from '../ui/router';
 import { closeSession, openSession, setLastSummary } from '../ui/session-store';
+import { BuildCard, FlipCard, ListenPickCard, MeaningCard, ReverseCard, ToneCard } from './cards';
+import { CardsSession } from './cards-session';
 import { ClozeCard } from './cloze';
 import { ListeningCard } from './listening';
 import { ReviewCard } from './review';
@@ -24,9 +26,32 @@ export interface CardProps<K extends Card['kind']> {
 
 const MODE_TITLE: Record<SessionMode, string> = {
   review: 'Review', new: 'New words', speaking: 'Speaking', cloze: 'Fill in the blank', listening: 'Listening', mixed: 'Practice', verify: 'Check',
+  cards: 'Cards',
 };
 
+/** The screen for one card. `cards` = inside a Cards session (① flip is the swipe card there). */
+export function CardView({ card, cards = false, ...p }: { card: Card; answer: (o: Outcome) => Promise<GradeResult>; next: () => void; panel?: boolean; cards?: boolean }) {
+  switch (card.kind) {
+    case 'flip': return cards ? <FlipCard card={card} {...p} /> : <ReviewCard card={card} {...p} />;
+    case 'intro': return <WordIntroCard card={card} {...p} />;
+    case 'cloze': return <ClozeCard card={card} {...p} />;
+    case 'listen': return <ListeningCard card={card} {...p} />;
+    case 'speak': return <SpeakingCard card={card} {...p} />;
+    case 'verify': return <VerifyCard card={card} {...p} />;
+    case 'meaning': return <MeaningCard card={card} {...p} />;
+    case 'reverse': return <ReverseCard card={card} {...p} />;
+    case 'listenpick': return <ListenPickCard card={card} {...p} />;
+    case 'tone': return <ToneCard card={card} {...p} />;
+    case 'build': return <BuildCard card={card} {...p} />;
+  }
+}
+
 export function SessionScreen({ mode, panel = false, onFinished }: { mode: SessionMode; panel?: boolean; onFinished?: () => void }) {
+  if (mode === 'cards') return <CardsSession panel={panel} onFinished={onFinished} />;
+  return <ClassicSession mode={mode} panel={panel} onFinished={onFinished} />;
+}
+
+function ClassicSession({ mode, panel = false, onFinished }: { mode: SessionMode; panel?: boolean; onFinished?: () => void }) {
   const engine = useEngine();
   const slot = panel ? 'panel' : 'main';
   const [session, setSession] = useState<Session | null>(null);
@@ -135,16 +160,7 @@ export function SessionScreen({ mode, panel = false, onFinished }: { mode: Sessi
       </div>
     );
   } else {
-    const p = { answer, next, panel };
-    const key = `${card.cardId}:${seq}`;
-    switch (card.kind) {
-      case 'flip': body = <ReviewCard key={key} card={card} {...p} />; break;
-      case 'intro': body = <WordIntroCard key={key} card={card} {...p} />; break;
-      case 'cloze': body = <ClozeCard key={key} card={card} {...p} />; break;
-      case 'listen': body = <ListeningCard key={key} card={card} {...p} />; break;
-      case 'speak': body = <SpeakingCard key={key} card={card} {...p} />; break;
-      case 'verify': body = <VerifyCard key={key} card={card} {...p} />; break;
-    }
+    body = <CardView key={`${card.cardId}:${seq}`} card={card} answer={answer} next={next} panel={panel} />;
   }
 
   return (

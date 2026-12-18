@@ -47,22 +47,25 @@ export const XP_WRONG = 2;
  * XP of one answer. Intros: "Learn it" / "Rusty" = a new word learned (15), "I know it" = a right answer (10).
  * Other answers: right (grade ≥ 3) = 10, +5 when the in-session combo (including this answer) is ≥ 5; wrong = 2.
  */
-export function answerXp(a: { intro: boolean; known?: boolean; rusty?: boolean; grade: Grade; combo?: number }): number {
+export function answerXp(a: { intro: boolean; known?: boolean; rusty?: boolean; grade: Grade; combo?: number; right?: boolean }): number {
   if (a.intro) return a.known && !a.rusty ? XP_RIGHT : XP_NEW_WORD;
-  if (a.grade >= 3) return XP_RIGHT + ((a.combo ?? 0) >= COMBO_BONUS_AT ? XP_COMBO_BONUS : 0);
+  // `right`: the answer was correct even if slow (graded Hard); older events fall back to grade ≥ 3.
+  if (a.right ?? a.grade >= 3) return XP_RIGHT + ((a.combo ?? 0) >= COMBO_BONUS_AT ? XP_COMBO_BONUS : 0);
   return XP_WRONG;
 }
 
 /** Combo after an answer: intros leave it as is, right (grade ≥ 3) adds one, anything else resets it. */
-export function nextCombo(prev: number, intro: boolean, grade: Grade): number {
+export function nextCombo(prev: number, intro: boolean, grade: Grade, right?: boolean): number {
   if (intro) return prev;
-  return grade >= 3 ? prev + 1 : 0;
+  // A right-but-slow answer (graded Hard) keeps the combo going: the chip counts right answers.
+  return (right ?? grade >= 3) ? prev + 1 : 0;
 }
 
 /** XP of a logged review/verify event (replay; every device gets the same number). */
 export function eventXp(e: AnswerEvent, grade: Grade): number {
   const combo = typeof e.data?.combo === 'number' ? e.data.combo : 0;
-  return answerXp({ intro: e.ex === 'intro', known: !!e.data?.known, rusty: !!e.data?.rusty, grade, combo });
+  const right = typeof e.data?.ok === 'boolean' ? e.data.ok : undefined;
+  return answerXp({ intro: e.ex === 'intro', known: !!e.data?.known, rusty: !!e.data?.rusty, grade, combo, right });
 }
 export const MAX_ANSWER_MS = 60_000;
 

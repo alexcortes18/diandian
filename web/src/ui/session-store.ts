@@ -1,23 +1,26 @@
 // Keeps a running session alive while the learner peeks into Word detail and comes back,
 // and hands the finished summary to 16 Summary.
 import { useEffect, useRef } from 'react';
-import type { Card, Engine, Session, SessionMode, SessionSummary } from '../engine/types';
+import type { Card, Deck, Engine, Session, SessionMode, SessionSummary } from '../engine/types';
 
 interface Live { engine: Engine; session: Session; card: Card | null; at: number }
 const live = new Map<string, Live>();
 const STALE_MS = 30 * 60_000;
 
-export async function openSession(engine: Engine, mode: SessionMode, slot = 'main'): Promise<Live> {
-  const key = `${slot}:${mode}`;
+const keyOf = (mode: SessionMode, slot: string, deck?: Deck) => `${slot}:${mode}${deck ? `:${JSON.stringify(deck)}` : ''}`;
+
+/** The running session for this slot/mode/deck, or a new one. `fresh` always starts a new one (Keep going · 5 more). */
+export async function openSession(engine: Engine, mode: SessionMode, slot = 'main', opts: { deck?: Deck; size?: number; fresh?: boolean } = {}): Promise<Live> {
+  const key = keyOf(mode, slot, opts.deck);
   const hit = live.get(key);
-  if (hit && hit.engine === engine && Date.now() - hit.at < STALE_MS) { hit.at = Date.now(); return hit; }
-  const session = await engine.session(mode);
+  if (!opts.fresh && hit && hit.engine === engine && Date.now() - hit.at < STALE_MS) { hit.at = Date.now(); return hit; }
+  const session = opts.deck || opts.size ? await engine.session(mode, { deck: opts.deck, size: opts.size }) : await engine.session(mode);
   const entry: Live = { engine, session, card: null, at: Date.now() };
   live.set(key, entry);
   return entry;
 }
 
-export function closeSession(mode: SessionMode, slot = 'main') { live.delete(`${slot}:${mode}`); }
+export function closeSession(mode: SessionMode, slot = 'main', deck?: Deck) { live.delete(keyOf(mode, slot, deck)); }
 
 let summary: SessionSummary | null = null;
 export function setLastSummary(s: SessionSummary) { summary = s; }

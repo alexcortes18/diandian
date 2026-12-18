@@ -614,6 +614,8 @@ export interface SessionOptions {
     fresh: (n: number, skip: Set<string>) => Word[];
     freshMax: number;
     introEvery: number;
+    /** Practice decks (red/level/topic) may introduce words beyond today's newPerDay (Alex: "cards, cards, learn"). */
+    ignoreDailyNew?: boolean;
   };
 }
 
@@ -675,7 +677,8 @@ export class SessionImpl implements Session {
     const b = this.budgetCache.value;
     let value: number;
     if (this.cards) {
-      const n = Math.max(0, Math.min(b.left, this.cards.freshMax - this.introduced.size));
+      const left = this.cards.ignoreDailyNew ? Number.POSITIVE_INFINITY : b.left;
+      const n = Math.max(0, Math.min(left, this.cards.freshMax - this.introduced.size));
       value = Math.min(n, this.cards.fresh(n, this.introduced).length);
     } else value = Math.min(b.left, frontier(this.core, b.left, this.introduced).length);
     this.newLeftCache = { key, value };
@@ -945,7 +948,7 @@ export function createSession(core: Core, mode: SessionMode, opts: { deck?: Deck
       const size = opts.size !== undefined && Number.isFinite(opts.size) && opts.size > 0 ? Math.floor(opts.size) : CARDS_SIZE;
       const plan = deckPlan(core, opts.deck ?? { kind: 'today' }, size);
       return new SessionImpl(core, mode, plan.queue, {
-        cards: { fresh: plan.fresh, freshMax: plan.freshMax, introEvery: plan.introEvery },
+        cards: { fresh: plan.fresh, freshMax: plan.freshMax, introEvery: plan.introEvery, ignoreDailyNew: (opts.deck?.kind ?? 'today') !== 'today' },
       });
     }
     case 'verify': {

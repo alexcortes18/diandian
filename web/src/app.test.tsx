@@ -41,6 +41,10 @@ describe('hash routes', () => {
       ['#/summary', { name: 'summary' }],
       ['#/welcome', { name: 'welcome' }],
       ['#/placement', { name: 'placement' }],
+      ['#/cards', { name: 'cards', deck: { kind: 'today' } }],
+      ['#/cards?deck=red', { name: 'cards', deck: { kind: 'red' } }],
+      ['#/cards?deck=level&level=2', { name: 'cards', deck: { kind: 'level', level: 2 } }],
+      ['#/cards?deck=topic&topic=%E9%A3%B2%E9%A3%9F', { name: 'cards', deck: { kind: 'topic', topic: '飲食' } }],
       ['#/level', { name: 'level' }],
       ['#/placement?skills=writing', { name: 'placement', skills: ['writing'] }],
       ['#/placement?skills=reading,listening&restart=1', { name: 'placement', skills: ['reading', 'listening'], restart: true }],
@@ -173,7 +177,7 @@ describe('App routing', () => {
     render(<App engine={engine} />);
     await flush(); await flush();
     expect(screen.getByRole('heading', { level: 1 }).textContent).toMatch(/Alex/);
-    expect(screen.getByRole('button', { name: /Continue · Review/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Continue cards/ })).toBeTruthy(); // Review + New words run as Cards (§10)
 
     await act(async () => navigate('#/practice'));
     await flush();

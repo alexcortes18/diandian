@@ -1,6 +1,6 @@
 // Hash routes (CONTRACTS §6), no router library.
 import { useEffect, useState } from 'react';
-import type { SessionMode, Skill } from '../engine/types';
+import type { Deck, LevelIndex, SessionMode, Skill } from '../engine/types';
 
 export type Route =
   | { name: 'today' }
@@ -10,6 +10,8 @@ export type Route =
   | { name: 'level' }
   | { name: 'settings' }
   | { name: 'session'; mode: SessionMode }
+  /** Cards (§10): `#/cards`, `#/cards?deck=red`, `#/cards?deck=level&level=2`, `#/cards?deck=topic&topic=飲食`. */
+  | { name: 'cards'; deck: Deck }
   | { name: 'word'; id: string; say?: boolean }
   | { name: 'summary' }
   | { name: 'placement'; skills?: Skill[]; restart?: boolean }
@@ -25,7 +27,34 @@ function skillsParam(query: string): Skill[] | undefined {
   return list.length ? list : undefined;
 }
 
-const MODES: SessionMode[] = ['review', 'new', 'speaking', 'cloze', 'listening', 'mixed', 'verify'];
+const MODES: SessionMode[] = ['review', 'new', 'speaking', 'cloze', 'listening', 'mixed', 'verify', 'cards'];
+
+function param(query: string, name: string): string | undefined {
+  const m = new RegExp(`(?:^|&)${name}=([^&]*)`).exec(query);
+  return m ? decodeURIComponent(m[1]) : undefined;
+}
+
+/** `deck=red` / `deck=level&level=2` / `deck=topic&topic=…` → a Deck (anything else: today). */
+export function deckParam(query: string): Deck {
+  const kind = param(query, 'deck');
+  if (kind === 'red') return { kind: 'red' };
+  if (kind === 'level') {
+    const l = Number(param(query, 'level'));
+    if (Number.isInteger(l) && l >= 0 && l <= 6) return { kind: 'level', level: l as LevelIndex };
+  }
+  if (kind === 'topic') { const t = param(query, 'topic'); if (t) return { kind: 'topic', topic: t }; }
+  return { kind: 'today' };
+}
+
+/** The Cards session for a deck. */
+export function cardsHash(deck: Deck = { kind: 'today' }): string {
+  switch (deck.kind) {
+    case 'today': return '#/cards';
+    case 'red': return '#/cards?deck=red';
+    case 'level': return `#/cards?deck=level&level=${deck.level}`;
+    case 'topic': return `#/cards?deck=topic&topic=${encodeURIComponent(deck.topic)}`;
+  }
+}
 
 export function parseRoute(hash: string): Route {
   const [path, query = ''] = hash.replace(/^#\/?/, '').split('?');
@@ -39,6 +68,7 @@ export function parseRoute(hash: string): Route {
     case 'summary': return { name: 'summary' };
     case 'welcome': return { name: 'welcome' };
     case 'level': return { name: 'level' };
+    case 'cards': return { name: 'cards', deck: deckParam(query) };
     case 'placement': {
       const skills = skillsParam(query);
       const restart = /(?:^|&)restart=1(?:&|$)/.test(query);
@@ -56,6 +86,7 @@ export function routeToHash(r: Route): string {
   switch (r.name) {
     case 'talk': return r.scenario ? `#/talk/${encodeURIComponent(r.scenario)}` : '#/talk';
     case 'session': return `#/session/${r.mode}`;
+    case 'cards': return cardsHash(r.deck);
     case 'word': return `#/word/${encodeURIComponent(r.id)}${r.say ? '/say' : ''}`;
     case 'placement': return placementHash(r.skills, r.restart);
     default: return `#/${r.name}`;
@@ -92,8 +123,10 @@ export function useRoute(): Route {
   return route;
 }
 
+/** Where a Today step opens. Review and New words both open the Cards session (deck today, §10). */
 export function stepHash(step: 'review' | 'new' | 'speaking' | 'talk', scenario?: string): string {
   if (step === 'talk') return scenario ? `#/talk/${scenario}` : '#/talk';
+  if (step === 'review' || step === 'new') return '#/cards';
   return `#/session/${step}`;
 }
 

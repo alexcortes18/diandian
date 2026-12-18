@@ -93,3 +93,47 @@ describe('settings.name', () => {
     expect(engine.settings().name).toBeNull();
   });
 });
+
+describe('Cards follow-ups (orchestrator)', () => {
+  it('practice decks keep introducing words after the daily new-word cap', async () => {
+    const { engine } = await makeEngine();
+    await engine.setSettings({ newPerDay: 1 });
+    const today = await engine.session('cards', { deck: { kind: 'today' } });
+    const first = (await today.next())!;
+    expect(first.kind).toBe('intro');
+    await today.answer(first, { kind: 'intro', known: false });
+    today.finish();
+    const again = await engine.session('cards', { deck: { kind: 'today' } });
+    const n = await again.next();
+    expect(n === null || n.kind !== 'intro').toBe(true); // today's budget is used up
+    const level = await engine.session('cards', { deck: { kind: 'level', level: 0 } });
+    // The word just learned may come back first (learning step); after it, the deck still teaches new words.
+    const kinds: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      const c = await level.next();
+      if (!c) break;
+      kinds.push(c.kind);
+      if (c.kind === 'intro') break;
+      level.skip(c);
+    }
+    expect(kinds).toContain('intro');
+  });
+
+  it('a right-but-slow answer keeps the combo and earns right-answer XP', async () => {
+    const { engine } = await makeEngine();
+    const s = await engine.session('cards', { deck: { kind: 'today' } });
+    let card = (await s.next())!;
+    let combo = 0;
+    for (let i = 0; i < 12 && card; i++) {
+      if (card.kind === 'intro') await s.answer(card, { kind: 'intro', known: true });
+      else if (card.kind === 'flip') { await s.answer(card, { kind: 'flip', grade: 3, ms: 2000 }); combo++; }
+      else if ('options' in card) {
+        const r = await s.answer(card, { kind: 'choice', correct: true, ms: 15_000 }); // slow → Hard
+        expect(r.grade).toBe(2);
+        combo++;
+      } else s.skip(card);
+      card = (await s.next())!;
+    }
+    expect(s.finish().bestCombo).toBe(combo);
+  });
+});

@@ -6,6 +6,7 @@ import type { ReadingMode } from '../engine/types';
 import { signOut } from '../ui/auth';
 import { Confirm, ProgressBar, Segmented, Switch, TopBar, useToast } from '../ui/components';
 import { useEngine, useEngineVersion, useSettings } from '../ui/engine-context';
+import { beep, setSoundsOn, soundsOn } from '../ui/fun';
 import { Icon } from '../ui/icons';
 import { timeAgo } from '../ui/format';
 import { bandText, SKILL_NAME } from '../engine/cefr';
@@ -110,6 +111,7 @@ export function SettingsScreen() {
           <Segmented<1 | 0.8> label="Audio speed" value={s.audioRate} onChange={(v) => set({ audioRate: v })}
             options={[{ value: 0.8, label: '0.8×' }, { value: 1, label: '1×' }]} />
         </div>
+        <SoundsRow />
         <div className="r"><span>Writing practice<span className="sub-note">Stroke order arrives in the next update</span></span>
           <Switch label="Writing practice" checked={s.writing} onChange={(v) => set({ writing: v })} />
         </div>
@@ -173,5 +175,15 @@ export function SettingsScreen() {
           confirm="Sign out" onConfirm={() => { setConfirmOut(false); void signOut(engine); }} onCancel={() => setConfirmOut(false)} />
       )}
     </section>
+  );
+}
+
+/** Soft WebAudio sounds in Cards (off by default, this device only). */
+function SoundsRow() {
+  const [on, setOn] = useState(soundsOn);
+  return (
+    <div className="r"><span>Sounds<span className="sub-note">Soft ticks in Cards · this device only</span></span>
+      <Switch label="Sounds" checked={on} onChange={(v) => { setSoundsOn(v); setOn(v); if (v) beep('ok'); }} />
+    </div>
   );
 }

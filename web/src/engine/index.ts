@@ -459,14 +459,23 @@ class EngineImpl implements Engine {
     if (data && card.kind === 'intro' && capped) data.known = false;
     const intro = card.kind === 'intro';
     const prevCombo = ctx && Number.isFinite(ctx.combo) ? Math.max(0, Math.floor(ctx.combo)) : 0;
-    const combo = nextCombo(prevCombo, intro, grade);
+    // Right answer, independent of speed (a slow right answer is graded Hard but still counts for combo and XP).
+    const right =
+      outcome.kind === 'choice' ? outcome.correct
+      : outcome.kind === 'build' ? outcome.correct
+      : outcome.kind === 'verify' ? outcome.known
+      : grade >= 3;
+    const combo = nextCombo(prevCombo, intro, grade, right);
     const extra: Record<string, unknown> = { ...(data ?? {}) };
     // The Cards kinds log as the nearest exercise; their own kind goes in data.k.
     if (e.ex !== card.kind) extra.k = card.kind;
     // The in-session combo after this answer, so XP replays the same on every device (§10).
-    if (ctx && !intro) extra.combo = combo;
+    if (ctx && !intro) {
+      extra.combo = combo;
+      extra.ok = right;
+    }
     if (Object.keys(extra).length) e.data = extra;
-    const xp = answerXp({ intro, known: !!extra.known, rusty: !!extra.rusty, grade, combo: ctx && !intro ? combo : 0 });
+    const xp = answerXp({ intro, known: !!extra.known, rusty: !!extra.rusty, grade, combo: ctx && !intro ? combo : 0, right: ctx && !intro ? right : undefined });
     await this.append(e);
 
     const type = card.cardId.slice(card.cardId.lastIndexOf(':') + 1);
