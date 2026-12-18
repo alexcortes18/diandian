@@ -17,7 +17,7 @@ const LOG = 'events';
 
 const KINDS: EventKind[] = ['review', 'peek', 'seed', 'verify', 'suspend', 'unsuspend', 'reset', 'talk', 'placement', 'mark'];
 const EXERCISES: Exercise[] = ['intro', 'flip', 'cloze', 'listen', 'speak', 'write', 'verify', 'placement', 'talk'];
-const CARD_TYPES: CardType[] = ['recog', 'listen', 'cloze', 'speak', 'recall', 'write'];
+const CARD_TYPES: CardType[] = ['recog', 'listen', 'cloze', 'speak', 'recall', 'write', 'tone'];
 const ID_RE = /^[A-Za-z0-9._:-]{1,96}$/;
 const DEVICE_RE = /^[A-Za-z0-9._-]{1,64}$/;
 const CARD_RE = new RegExp(`^[A-Za-z0-9_-]{1,32}:(${CARD_TYPES.join('|')})$`);

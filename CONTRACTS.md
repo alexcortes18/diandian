@@ -209,3 +209,37 @@ Alex: "Find my level should be a tab on its own; it's not to do just once but to
 - Adaptive rule per skill: item difficulty = word/sentence level; EAP/θ update after each answer; next item near θ; stop when ≥ 12 items and SE stable, or 5 minutes, or 25 items.
 - Report a range when uncertain (e.g. "A2–B1"); caps: Listening reliable to A2 (audio only to Level 2; above that device voice → "provisional"), Writing to B1, Speaking to B1, Reading to C1 ("C1+" at the top; C2 not measurable with this list).
 - Test all (~20 min): self-assessment → vocabulary → reading → listening → writing → speaking (if key). The Level page shows a four-skill profile, not one number (an "overall" line may show the median as a hint).
+
+## 10. Cards: fun, mixed, auto-graded (Alex's request 2026-12-18)
+
+Alex: "I want to focus on vocabulary: cards, cards, and learn. Something like Anki, a card prompt, and I say yes or no, or answer correctly, or it gives me a question. Make it fun." He saw the 9-screen mockup (`scratchpad/cards-proposal.html`, copied to `App Design/mockups/cards-proposal.html`) and asked for **a combo of everything**.
+
+**One Cards session mixes all card kinds.** `engine.session('cards', { deck })`. The Today plan's Review and New words steps open it (deck `today`); Practice offers decks: Due today · My red words (Don't know marks) · By level · By topic.
+
+**Card ladder** (which kind a due card is shown as; vary so the same kind never appears twice in a row when there's a choice):
+
+| FSRS card | Unlocks | Shown as |
+|---|---|---|
+| `recog` | introduced | learning / S < 1 d: ① flip · S 1–7 d: ③ meaning or ① flip · S > 7 d: ③ meaning (mostly) |
+| `listen` | recog S ≥ 2 d | ⑤ listen & pick (hanzi options) or the existing listen (English options) |
+| `tone` | recog S ≥ 3 d | ⑥ tone game |
+| `recall` | recog S ≥ 4 d | ④ English → hanzi; once recall S ≥ 10 d and the word has ≥ 2 characters, alternate with ⑦ build |
+| `cloze` | as before | fill the blank (kept in the mix) |
+
+New words still start with the intro card (I know it · Rusty · Learn it); "Learn it" then shows ① flip within the session (learning steps).
+
+**Auto-grading** (on top of §3; peek cap and Don't-know cap still apply):
+
+| Outcome | 1 Again | 2 Hard | 3 Good | 4 Easy |
+|---|---|---|---|---|
+| ① flip (swipe) | Forgot (← swipe) | | Got it (→ swipe) | Got it, held / ↑ swipe ("too easy") |
+| ③④⑤ choice | wrong | right but > 10 s, or ≥ 2 replays | right | never (multiple choice is easier than recall) |
+| ⑥ tone | any syllable wrong (2+ syllables: one wrong → Hard) | one wrong of ≥ 2 | all right | never |
+| ⑦ build | ≥ 2 wrong taps or gave up | 1 wrong tap | no mistakes | never |
+
+**Fun layer** (UI, numbers from the engine):
+- Combo: correct answers in a row (chip "🔥 n" in the top bar; resets on a wrong answer); `SessionSummary.bestCombo`.
+- XP (derived from the log, so devices agree): 10 per correct answer, +5 when the combo is ≥ 5, 15 per new word learned, 2 per wrong answer (effort counts). `engine.fun()` → xpToday, xpTotal, streakDays, bestComboToday.
+- ⑧ Match-pairs bonus round every ~10 cards (`engine.matchRound(5)`, from words just answered; 30 s timer; no grading, small XP: 5 per pair).
+- ⑨ Session end: confetti (respect reduced motion), daily ring (minutesDone / dailyMinutes), right %, best combo, XP, words faded ("no pinyin needed now"), "Keep going · 5 more".
+- Motion: 3D flip (180–250 ms), swipe with tilt and a green/red edge glow, soft success tick; all off with reduced motion. Keyboard on Mac: Space flips, ← Forgot, → Got it, ↑ too easy, 1–4 pick, Enter confirms.

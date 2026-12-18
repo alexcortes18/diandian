@@ -122,7 +122,7 @@ export interface CharInfo {
 
 /* ───────────────────────── 2. Answer log (append-only, synced) ───────────────────────── */
 
-export type CardType = 'recog' | 'listen' | 'cloze' | 'speak' | 'recall' | 'write';
+export type CardType = 'recog' | 'listen' | 'cloze' | 'speak' | 'recall' | 'write' | 'tone';
 /** `${wordId}:${CardType}`, e.g. "w00012:recog". */
 export type CardId = `${string}:${CardType}`;
 /** `${chatId}:talk` (chatId: 1–32 of A–Z a–z 0–9 _ -). Only for kind 'talk'. */
@@ -248,7 +248,18 @@ export type Card =
       /** 4 English options, shuffled. */
       options: string[]; answer: number }                                                    // 05 Listening
   | { kind: 'speak'; cardId: CardId; word: Word; sentence?: Sentence; /** Text to read aloud. */ target: string } // 03 Speaking
-  | { kind: 'verify'; cardId: CardId; word: Word };                                          // placement-seeded check
+  | { kind: 'verify'; cardId: CardId; word: Word }                                           // placement-seeded check
+  /* ── Cards (§10): fun, auto-graded card kinds ── */
+  /** ③ hanzi → pick the English meaning (recog card). 4 options; `answer` is the right index. */
+  | { kind: 'meaning'; cardId: CardId; word: Word; options: string[]; answer: number }
+  /** ④ English → pick the hanzi (recall card). 4 look-alike words; one is `word`. */
+  | { kind: 'reverse'; cardId: CardId; word: Word; options: Word[] }
+  /** ⑤ hear the word → pick the hanzi (listen card). 4 words; one is `word`. */
+  | { kind: 'listenpick'; cardId: CardId; word: Word; audioUrl: string | null; options: Word[] }
+  /** ⑥ pick the tone of each syllable (tone card). The right answer is `word.tones`. */
+  | { kind: 'tone'; cardId: CardId; word: Word }
+  /** ⑦ tap the characters in order (recall card, multi-character words). `tiles` = the word's characters + 2–4 distractors, shuffled. */
+  | { kind: 'build'; cardId: CardId; word: Word; tiles: string[] };
 
 /** What the learner did. The engine turns it into an FSRS grade (CONTRACTS.md §3 table). */
 export type Outcome =
@@ -257,7 +268,11 @@ export type Outcome =
   | { kind: 'flip'; grade: Grade; ms: number }
   | { kind: 'choice'; correct: boolean; ms: number; hint?: boolean; replays?: number; slow?: boolean } // cloze, listen
   | { kind: 'speak'; score: number; tones: number; ms: number }          // score 0–100, tones 0–1 correct fraction
-  | { kind: 'verify'; known: boolean };
+  | { kind: 'verify'; known: boolean }
+  /** Tone game: the tone picked for each syllable (aligned with word.tones). */
+  | { kind: 'tone'; picked: Tone[]; ms: number }
+  /** Build the word: solved, and how many wrong taps on the way. */
+  | { kind: 'build'; correct: boolean; mistakes: number; ms: number };
 
 export interface GradeResult {
   grade: Grade;
@@ -273,7 +288,27 @@ export interface GradeResult {
   again: boolean;
 }
 
-export type SessionMode = 'review' | 'new' | 'speaking' | 'cloze' | 'listening' | 'mixed' | 'verify';
+export type SessionMode = 'review' | 'new' | 'speaking' | 'cloze' | 'listening' | 'mixed' | 'verify' | 'cards';
+
+/** Which words a Cards session draws from (§10). */
+export type Deck =
+  | { kind: 'today' }                  // due cards + today's new words, the default
+  | { kind: 'red' }                    // words marked Don't know
+  | { kind: 'level'; level: LevelIndex }
+  | { kind: 'topic'; topic: string };
+
+/** ⑧ Match-pairs bonus round (no grading). */
+export interface MatchRound { pairs: { wordId: string; hanzi: string; meaning: string }[] }
+
+/** Fun numbers (§10), derived from the log so every device agrees. */
+export interface FunStats {
+  xpToday: number;
+  xpTotal: number;
+  /** Days in a row with at least one answer (today counts once you answer). */
+  streakDays: number;
+  /** Best combo (correct answers in a row) today. */
+  bestComboToday: number;
+}
 
 export interface SessionSummary {
   mode: SessionMode;
@@ -283,6 +318,10 @@ export interface SessionSummary {
   faded: string[];        // word ids that became 'none'
   minutes: number;
   hardest: string[];      // word ids graded Again, at most 5
+  /** XP earned in this session (§10). */
+  xp: number;
+  /** Longest run of correct answers (grade ≥ 3) in this session. */
+  bestCombo: number;
 }
 
 export interface Session {
@@ -378,7 +417,12 @@ export interface Engine {
 
   // daily plan and sessions
   today(): Promise<TodayPlan>;
-  session(mode: SessionMode): Promise<Session>;
+  session(mode: SessionMode, opts?: { deck?: Deck; size?: number }): Promise<Session>;
+  /** ⑧ A match-pairs round from words answered recently (default 5 pairs), or null if too few. */
+  matchRound(n?: number): MatchRound | null;
+  fun(): FunStats;
+  /** Topics that have words (for the "By topic" deck). */
+  topics(): { topic: string; words: number }[];
 
   // reading support (synchronous: called while rendering)
   supportFor(wordId: string): Support;
