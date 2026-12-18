@@ -374,7 +374,7 @@ def test_rebuild_is_idempotent_and_ids_stable(pack):
 
 def test_placement_bank_shape(pack):
     p = pack['placement']
-    check_keys(p, {'pseudo': dict}, {}, 'placement')
+    check_keys(p, {'pseudo': dict}, {'s2t': dict}, 'placement')
     assert sorted(p['pseudo']) == [str(i) for i in range(7)]
     surfaces = {f for w in pack['words'] for f in [w['hanzi'], *w['forms']]}
     simp = build.simplified_only_chars({c for f in surfaces for c in f})
@@ -389,6 +389,31 @@ def test_placement_bank_shape(pack):
             assert any(len(x) == 3 for x in items), lv
         else:
             assert all(len(x) == 2 for x in items), lv
+
+
+def test_s2t_map(pack):
+    """Every Simplified form of a pack character maps back to it (typed level-test answers)."""
+    import opencc
+    t2s = opencc.OpenCC('t2s')
+    s2t = pack['placement']['s2t']
+    assert len(s2t) > 500
+    for k, v in s2t.items():
+        assert len(k) == 1 and han(k) and v and all(han(c) for c in v) and k not in v, (k, v)
+        assert all(t2s.convert(c) == k for c in v), (k, v)
+    for c in {c for s in pack['sentences'] for c in s['hanzi'] if han(c)}:
+        simp = t2s.convert(c)
+        if simp != c and len(simp) == 1:
+            assert c in s2t[simp], c
+    assert '發' in s2t['发'] and '這' in s2t['这'] and '學' in s2t['学']
+
+
+def test_make_s2t_rule():
+    class Fake:
+        table = {'發': '发', '髮': '发', '學': '学', '中': '中'}
+
+        def convert(self, c):
+            return self.table.get(c, c)
+    assert build.make_s2t(['發發髮學', '中'], Fake()) == {'发': '發髮', '学': '學'}
 
 
 def test_pseudowords_are_not_words(pack):

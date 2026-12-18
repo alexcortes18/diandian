@@ -7,7 +7,8 @@ import { shortDate } from '../ui/format';
 import { Icon } from '../ui/icons';
 import { navigate } from '../ui/router';
 import { Pinyin } from '../ui/ruby';
-import { skillBands } from './today';
+import { SKILL_NAME } from '../engine/cefr';
+import { SKILL_ORDER } from './level';
 
 const WEEKDAY = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
@@ -23,8 +24,8 @@ export function ProgressScreen() {
   const max = Math.max(1, ...p.forecast);
   const today = new Date().getDay();
   const last = engine.lastPlacement();
-  const sk = skillBands(p, last);
-  const measured = !!(sk.listening || sk.reading || sk.speaking || sk.vocab);
+  const sk = { ...engine.skillLevels(), ...p.skills };
+  const measured = SKILL_ORDER.some((k) => sk[k]);
   const inProgress = engine.placementInProgress();
 
   return (
@@ -50,15 +51,12 @@ export function ProgressScreen() {
         <div><b>{days}</b><small>Days this week</small></div>
       </div>
 
-      <div className="sec-label">Skills{last ? <span className="faint"> · level test {shortDate(last.finished)}</span> : null}</div>
+      <div className="sec-label">Level per skill (CEFR){last ? <span className="faint"> · last test {shortDate(last.finished)}</span> : null}</div>
       {measured ? (
-        <SkillBands bands={[
-          { name: 'Listening', band: sk.listening }, { name: 'Reading', band: sk.reading },
-          { name: 'Speaking', band: sk.speaking }, { name: 'Vocabulary', band: sk.vocab },
-        ]} />
-      ) : <p className="skills-empty">A 25-minute level test measures listening, reading and speaking.</p>}
-      <button type="button" className="text-btn accent press retake" onClick={() => navigate('#/placement')}>
-        {inProgress ? 'Resume level test' : measured ? 'Retake level test' : 'Find my level'}
+        <SkillBands bands={SKILL_ORDER.map((k) => ({ name: SKILL_NAME[k], band: sk[k] }))} />
+      ) : <p className="skills-empty">Short tests place you from Pre-A1 to C2 in listening, reading, speaking and writing.</p>}
+      <button type="button" className="text-btn accent press retake" onClick={() => navigate(inProgress ? '#/placement' : '#/level')}>
+        {inProgress ? 'Resume level test' : measured ? 'Open the Level page' : 'Find my level'}
       </button>
 
       <div className="fc">

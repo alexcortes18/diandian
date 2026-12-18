@@ -599,6 +599,9 @@ def read_mainland_sheet(wb=None) -> list[tuple[str, list[str], list[str]]]:
 # 冷氣, 品質, 鳳梨, 服務生, 麥克, 公車, 軟體, 硬體, 影片, 網路, 列印, 滑鼠, 便當, 泡麵, 計程車. 火事 is Japanese.
 EXTRA_MAINLAND = ['地鐵', '信息', '空調', '質量', '菠蘿', '服務員', '邁克', '火事', '公交車', '公交', '軟件', '硬件',
                   '視頻', '網絡', '打印', '鼠標', '盒飯', '方便麵', '出租車']
+# Sentences about real politicians and parties are dropped: a study app shouldn't quiz on politics (Wave 2 review).
+POLITICAL = ['川普', '特朗普', '拜登', '習近平', '普丁', '普京', '歐巴馬', '奧巴馬', '希拉蕊', '希拉里', '布希', '布殊',
+             '蔡英文', '馬英九', '賴清德', '毛澤東', '蔣介石', '共產黨', '國民黨', '民進黨', '希特勒', '納粹', '金正恩']
 # 里 is Taiwan-correct only in these words; anywhere else it is OpenCC leaving the Simplified 里 for 裡.
 LI_OK = re.compile('公里|英里|海里|千里|萬里|里程|里長|鄰里|故里|鄉里|華里')
 
@@ -1595,6 +1598,9 @@ def build_sentences(entries: list[Entry], mainland_terms: set[str], R):
         if any(c in simp_only for c in conv):
             rejected['Simplified characters left after conversion'] += 1
             continue
+        if any(p in conv for p in POLITICAL):
+            rejected['about real politicians or parties'] += 1
+            continue
         if '里' in LI_OK.sub('', conv):
             rejected['Simplified 里 left where Taiwan writes 裡'] += 1
             continue
@@ -2097,13 +2103,32 @@ def make_pseudowords(entries: list[Entry], banned: set[str], sentence_texts: lis
     return out
 
 
-def build_placement(entries: list[Entry], sents: dict, R) -> dict:
+def make_s2t(texts: list[str], t2s) -> dict[str, str]:
+    """Simplified → Traditional for every Han character of `texts` whose Simplified form differs (types.ts
+    PlacementBank.s2t), so typed level-test answers from a Simplified keyboard still score. One Simplified
+    character can stand for several Traditional ones (发 → 發髮): the value lists them, most frequent first.
+    `t2s` is an OpenCC converter (or anything with .convert)."""
+    freq = collections.Counter(c for t in texts for c in t if is_han(c))
+    out: dict[str, list[str]] = {}
+    for c in sorted(freq, key=lambda c: (-freq[c], c)):
+        simp = t2s.convert(c)
+        if simp == c or len(simp) != 1 or not is_han(simp):
+            continue
+        out.setdefault(simp, []).append(c)
+    return {k: ''.join(v) for k, v in sorted(out.items())}
+
+
+def build_placement(entries: list[Entry], sents: dict, R, pack_texts: list[str] | None = None) -> dict:
     banned = {f for e in entries for f in [e.hanzi, *e.forms]}
     banned |= set(Ctx.cedict) | set(Ctx.moe_words)
     texts = sorted(sents)  # every validated sentence (a superset of the listed ones)
     pseudo = make_pseudowords(entries, banned, texts, simplified_only_chars())
     R['pseudo_counts'] = {lv: len(v) for lv, v in pseudo.items()}
-    return {'pseudo': {str(lv): v for lv, v in pseudo.items()}}
+    # Characters the level test can expect as typed answers: the pack's sentences and the list's words.
+    forms = [f for e in entries for f in [e.hanzi, *e.forms]]
+    s2t = make_s2t((pack_texts if pack_texts is not None else texts) + forms, Ctx.t2s)
+    R['s2t_count'] = len(s2t)
+    return {'pseudo': {str(lv): v for lv, v in pseudo.items()}, 's2t': s2t}
 
 
 # ───────────────────────────── output ─────────────────────────────
@@ -2326,6 +2351,9 @@ def write_report(entries, words, sentences, chars, manifest, R):
           '(first + last position, three-character ones also a middle character), rejected when any 2+ character piece is '
           'a list word/form, a CC-CEDICT or MOE headword, or appears in any validated sentence; Simplified-only characters '
           'excluded. Counts: ' + ' · '.join(f'{LEVEL_NAMES[lv]} {n}' for lv, n in R['pseudo_counts'].items()) + '.\n')
+    if R.get('s2t_count'):
+        w(f"`s2t`: {R['s2t_count']} Simplified characters mapped to the Traditional characters of the pack's sentences and words "
+          '(OpenCC t2s per character, reversed), so typed level-test answers from a Simplified keyboard still score.\n')
     w('\n## Pack size\n')
     n, s = dir_size(OUT)
     w(f"`web/public/content`: **{mb(s)} in {n} files** (limits: 100 MB, 12,000 files).\n")
@@ -2508,7 +2536,7 @@ def main(argv=None):
     n_audio = sum(1 for e in entries if e.audio) + sum(1 for s in chosen_list if s.audio)
     levels = [sum(1 for e in entries if e.level == i) for i in range(7)]
     print('placement bank …', flush=True)
-    placement = build_placement(entries, sents, R)
+    placement = build_placement(entries, sents, R, [s['hanzi'] for s in sentences])
     manifest = write_pack(words, sentences, chars, levels, n_audio, R, placement)
     write_report(entries, words, sentences, chars, manifest, R)
     n, s = dir_size(OUT)

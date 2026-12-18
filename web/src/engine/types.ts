@@ -315,7 +315,17 @@ export type Cefr = 'Pre-A1' | 'A1' | 'A2' | 'B1' | 'B2' | 'C1' | 'C2';
 /** The four CEFR skills the Level page shows. */
 export type Skill = 'listening' | 'reading' | 'speaking' | 'writing';
 
-export interface SkillBand { level: LevelIndex; label: string; measured: string /* ISO */; /** CEFR band (Level page). */ cefr?: Cefr; /** Ability estimate on the level scale, and its standard error (level test). */ theta?: number; se?: number }
+export interface SkillBand { level: LevelIndex; label: string; measured: string /* ISO */; /** CEFR band (Level page). */ cefr?: Cefr; /** Ability estimate on the level scale, and its standard error (level test). */ theta?: number; se?: number;
+  /** Placement (agent J): CEFR range when the estimate is uncertain (θ ± SE spans two or more bands). */
+  range?: [Cefr, Cefr];
+  /** Placement (agent J): 'provisional' (device voice / TTS above A2), 'self-rated' (can-do statements only),
+   *  'capped' (the items can't show more: shown "B1+" / "C1+"), 'invalid' (vocabulary: too many made-up words marked known). */
+  flags?: BandFlag[];
+  /** Vocabulary band only: estimated number of list words known. */
+  words?: number;
+  /** Speaking only: read-aloud pronunciation sub-score 0–100 (not part of the CEFR band). */
+  pron?: number }
+export type BandFlag = 'provisional' | 'self-rated' | 'capped' | 'invalid';
 
 export interface Progress {
   levels: LevelProgress[];
@@ -572,31 +582,54 @@ export interface PlacementBank {
   s2t?: Record<string, string>;
 }
 
-/** Sections in order. Speaking is skipped automatically when /api/speech isn't configured. */
-export type PlacementSection = 'vocab' | 'reading' | 'listening' | 'speaking' | 'writing';
+/** Sections in order: self (can-do statements) → vocab → reading → listening → writing → speaking.
+ *  Without /api/speech, speaking is can-do statements only (band "self-rated"). */
+export type PlacementSection = 'self' | 'vocab' | 'reading' | 'listening' | 'speaking' | 'writing';
 
 export type PlacementItem =
   /** "Do you know this word?" — hanzi only, no pinyin. May be a pseudoword (never revealed to the UI). */
   | { kind: 'yesno'; id: string; section: 'vocab'; hanzi: string }
-  /** Pick the English meaning. vocab: a word (checks a "yes"); reading: a sentence. Hanzi only, no pinyin. */
+  /** Pick the English meaning. vocab: a word (checks a "yes"); reading: a sentence [TOCFL 單句理解]. Hanzi only. */
   | { kind: 'choice'; id: string; section: 'vocab' | 'reading'; hanzi: string; options: string[] }
-  /** Hear a sentence (or word), pick its meaning. `text` is only for the device-voice fallback; don't show it before answering. */
-  | { kind: 'listen'; id: string; section: 'listening'; audioUrl: string | null; text: string; options: string[] }
-  /** Read a sentence aloud (scored by /api/speech). */
+  /** Reading [TOCFL 選詞填空]: a sentence with one word blanked (`before` ＿ `after`); pick the word (4 hanzi options). */
+  | { kind: 'gap'; id: string; section: 'reading'; before: string; after: string; options: string[] }
+  /** Reading C-test: in every second multi-character word only the first character(s) show (`shown`); type the
+   *  `missing` characters of each gap. */
+  | { kind: 'ctest'; id: string; section: 'reading'; parts: ({ text: string } | { shown: string; missing: number })[] }
+  /** Hear a sentence, pick its meaning [TOCFL listening]. `text` is only for the device-voice fallback; don't show it
+   *  before answering. `plays`: how many times it may be played (2 up to A2, 1 from B1, as TOCFL). */
+  | { kind: 'listen'; id: string; section: 'listening'; audioUrl: string | null; text: string; options: string[]; plays?: 1 | 2 }
+  /** Listening 聽音辨字: hear a sentence, pick the exact transcript among near-homophone versions (hanzi options). */
+  | { kind: 'transcript'; id: string; section: 'listening'; audioUrl: string | null; text: string; options: string[]; plays: 1 | 2 }
+  /** Read a sentence aloud (scored by /api/speech): the pronunciation sub-score. */
   | { kind: 'speak'; id: string; section: 'speaking'; target: string; syl: string[]; tones: Tone[] }
-  /** Writing: hear a sentence, type it in Chinese (IME). `text` only for the device-voice fallback. */
-  | { kind: 'dictation'; id: string; section: 'writing'; audioUrl: string | null; text: string; /** Han characters expected. */ length: number }
-  /** Writing: put the shuffled word tiles in order to make the sentence that means `en`. */
-  | { kind: 'order'; id: string; section: 'writing'; tiles: string[]; en: string };
+  /** Speaking [HSK 3.0 聽後重複, elicited imitation]: hear a sentence, then say it back (scored by /api/speech
+   *  against `text`). Don't show `text` before answering. */
+  | { kind: 'repeat'; id: string; section: 'speaking'; audioUrl: string | null; text: string; syl: string[]; tones: Tone[] }
+  /** Hear a sentence, type it in Chinese (IME) [DET dictation]. `text` only for the device-voice fallback. */
+  | { kind: 'dictation'; id: string; section: 'writing' | 'listening'; audioUrl: string | null; text: string; /** Han characters expected. */ length: number; plays?: 1 | 2 }
+  /** Writing [HSK 書寫 寫漢字]: a sentence with a blank glossed by pinyin and meaning; type the word. */
+  | { kind: 'pinyin'; id: string; section: 'writing'; before: string; after: string; pinyin: string; /** Per syllable, for tone colors. */ syl: string[]; tones: Tone[]; en: string; length: number }
+  /** Writing [HSK 連詞成句]: put the shuffled word tiles in order to make the sentence that means `en`. */
+  | { kind: 'order'; id: string; section: 'writing'; tiles: string[]; en: string }
+  /** CEFR can-do statements (Companion Volume wording): tick the ones you can do. `section` 'self' picks the
+   *  starting level of `skill`; in 'speaking' (no speech key) it is the measurement ("self-rated"). */
+  | { kind: 'selfrate'; id: string; section: 'self' | 'speaking'; skill: Skill; mode?: 'production' | 'interaction'; statements: { cefr: Cefr; text: string }[] };
 
 export type PlacementAnswer =
   | { kind: 'yesno'; yes: boolean; ms: number }
+  /** choice, gap, listen, transcript: the picked option. */
   | { kind: 'choice'; index: number; ms: number; replays?: number }
-  | { kind: 'speak'; score: number; tones: number; ms: number }
-  /** Dictation answer as typed (Simplified input is normalized to Traditional before scoring). */
+  /** speak, repeat. `accuracy`/`completeness` (0–100) from /api/speech when available. */
+  | { kind: 'speak'; score: number; tones: number; ms: number; accuracy?: number; completeness?: number }
+  /** dictation, pinyin: as typed (Simplified input is normalized to Traditional before scoring). */
   | { kind: 'typed'; text: string; ms: number; replays?: number }
+  /** ctest: one typed string per gap, in order. */
+  | { kind: 'gaps'; texts: string[]; ms: number }
   /** Word-order answer: tile indices in the chosen order. */
   | { kind: 'order'; order: number[]; ms: number }
+  /** selfrate: one boolean per statement. */
+  | { kind: 'selfrate'; can: boolean[]; ms?: number }
   /** "Not sure, skip": counts as not known / wrong. */
   | { kind: 'skip' };
 
@@ -609,6 +642,8 @@ export interface PlacementProgress {
   fraction: number;
   /** Rough minutes left. */
   minutesLeft: number;
+  /** 0–1 within the current section (agent J: progress per skill). */
+  sectionFraction?: number;
 }
 
 export interface PlacementResult {
@@ -627,6 +662,8 @@ export interface PlacementResult {
 
 export interface Placement {
   readonly id: string;
+  /** The skills this test covers (agent J). */
+  readonly skills?: Skill[];
   progress(): PlacementProgress;
   /** Next item, or null when the test is complete (then call finish()). */
   next(): Promise<PlacementItem | null>;

@@ -6,6 +6,10 @@ const PATHS: Record<string, ReactNode> = {
   practice: <><rect x="4" y="4" width="16" height="16" rx="3" /><path d="M9 9h6M9 13h6M9 17h3" /></>,
   talk: <path d="M5 17l-1 4 4-2a9 9 0 1 0-3-2z" />,
   progress: <path d="M5 20V10M12 20V4M19 20v-7" />,
+  /** Level: a small ladder (CEFR steps). */
+  level: <path d="M7 3v18M17 3v18M7 7.5h10M7 12h10M7 16.5h10" />,
+  undo: <><path d="M9 14L4 9l5-5" /><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" /></>,
+  keyboard: <><rect x="3" y="6" width="18" height="12" rx="2" /><path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10" /></>,
   back: <path d="M15 5l-7 7 7 7" />,
   close: <path d="M6 6l12 12M18 6L6 18" />,
   mic: <><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3" /></>,

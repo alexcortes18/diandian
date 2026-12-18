@@ -8,6 +8,7 @@ import { LEVEL_NAMES } from '../engine/types';
 import { fixtureChars, fixtureManifest, fixtureSentences, fixtureWords } from '../fixtures/pack';
 import { shortInterval, stripTones } from './format';
 import { createMockPlacement } from './mock-placement';
+import { skillLevelsOf } from '../engine/cefr';
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 type CState = 'new' | 'learning' | 'review' | 'relearning';
@@ -30,6 +31,8 @@ export interface MockOptions {
   speech?: boolean;
   /** A finished level test to start with (default none). */
   placement?: PlacementResult | null;
+  /** Finished level tests to start with, oldest first (default: `placement` alone). */
+  history?: PlacementResult[];
 }
 
 const DEFAULT_SETTINGS: Settings = {
@@ -79,7 +82,7 @@ export function createMockEngine(opts: MockOptions = {}): Engine {
   let sessionCount = 0;
   let placementCount = 0;
   let livePlacement: ReturnType<typeof createMockPlacement> | null = null;
-  let lastPlacement: PlacementResult | null = opts.placement ?? null;
+  const history: PlacementResult[] = opts.history?.slice() ?? (opts.placement ? [opts.placement] : []);
 
   if (persist) {
     try { const s = localStorage.getItem(SETTINGS_KEY); if (s) settings = { ...settings, ...JSON.parse(s) }; } catch { /* private mode */ }
@@ -415,16 +418,20 @@ export function createMockEngine(opts: MockOptions = {}): Engine {
       return m ? (m.known ? 'known' : 'unknown') : null;
     },
     async placement(o) {
-      if (!livePlacement || livePlacement.finished || o?.restart) {
+      const want = o?.skills?.length ? o.skills : undefined;
+      const same = !want || (livePlacement && want.length === livePlacement.skills.length && want.every((x) => livePlacement!.skills.includes(x)));
+      if (!livePlacement || livePlacement.finished || o?.restart || !same) {
         livePlacement = createMockPlacement({
-          now, wait, speech: opts.speech ?? !!settings.accessCode, onChange: emit,
-          onFinish: (r) => { lastPlacement = r; livePlacement = null; unsynced++; emit(); },
+          now, wait, speech: opts.speech ?? !!settings.accessCode, skills: want, onChange: emit,
+          onFinish: (r) => { history.push(r); livePlacement = null; unsynced++; emit(); },
         }, ++placementCount);
       }
       return wait(livePlacement);
     },
     placementInProgress: () => !!livePlacement && !livePlacement.finished,
-    lastPlacement: () => lastPlacement,
+    lastPlacement: () => history[history.length - 1] ?? null,
+    placementHistory: () => history.slice(),
+    skillLevels: () => skillLevelsOf(history),
     async recordTalk() { await wait(undefined); },
     today,
     session,
@@ -456,7 +463,7 @@ export function createMockEngine(opts: MockOptions = {}): Engine {
       return wait({
         levels, faded: words.filter((w) => support(w.id) === 'none').length, reviewsToday: t.length,
         minutesToday: Math.round(t.reduce((m, a) => m + Math.min(a.ms, 60_000), 0) / MIN), week: week(), forecast,
-        skills: lastPlacement ? { listening: lastPlacement.skills.listening, reading: lastPlacement.skills.reading, speaking: lastPlacement.skills.speaking } : {},
+        skills: (({ vocab: _v, ...rest }) => rest)(skillLevelsOf(history)),
       });
     },
     settings: () => settings,

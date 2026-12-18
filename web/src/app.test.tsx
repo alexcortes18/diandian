@@ -41,6 +41,9 @@ describe('hash routes', () => {
       ['#/summary', { name: 'summary' }],
       ['#/welcome', { name: 'welcome' }],
       ['#/placement', { name: 'placement' }],
+      ['#/level', { name: 'level' }],
+      ['#/placement?skills=writing', { name: 'placement', skills: ['writing'] }],
+      ['#/placement?skills=reading,listening&restart=1', { name: 'placement', skills: ['reading', 'listening'], restart: true }],
     ];
     for (const [hash, route] of cases) {
       expect(parseRoute(hash)).toEqual(route);
@@ -189,7 +192,7 @@ describe('App routing', () => {
 });
 
 describe('Level test', () => {
-  it('Today offers the test; the whole flow ends on results; Today then hides the card', async () => {
+  it('Today offers the test → Level page → Test all: every item kind, results, back to the Level page', async () => {
     const engine = createMockEngine({ latency: 0, persist: false, speech: false });
     await engine.setSettings({ onboarded: true, accessCode: 'right' });
     window.history.replaceState(null, '', '/#/today');
@@ -197,49 +200,99 @@ describe('Level test', () => {
     await flush(); await flush();
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Find my level/ })); });
     await flush(); await flush();
-    expect(window.location.hash).toBe('#/placement');
-    // section intro
-    expect(screen.getByRole('heading', { name: 'Vocabulary' })).toBeTruthy();
-    expect(screen.getByText(/Part 1 of 3/)).toBeTruthy();
-    expect(screen.getByText(/Vocabulary · 1 of 3/)).toBeTruthy();
+    expect(window.location.hash).toBe('#/level');
+    expect(screen.getByText(/Where you stand in each skill/)).toBeTruthy();
     const click = async (name: string | RegExp) => { await act(async () => { fireEvent.click(screen.getByRole('button', { name })); }); await flush(); };
+    await click(/Test all skills/);
+    await flush();
+    expect(window.location.hash).toBe('#/placement');
+    expect(screen.getByRole('heading', { name: 'About you' })).toBeTruthy();
+    expect(screen.getByText(/About you · 1 of 6/)).toBeTruthy();
     await click('Start');
+    const kinds = new Set<string>();
     let guard = 0;
-    while (!screen.queryByText('Your level') && guard++ < 40) {
+    while (!screen.queryByText('Your level') && guard++ < 80) {
       if (screen.queryByRole('button', { name: 'Start' })) await click('Start');
-      else if (screen.queryByRole('button', { name: 'I know it' })) await click('I know it');
-      else if (screen.queryByRole('group', { name: 'Options' })) {
+      else if (screen.queryByRole('group', { name: /can-do statements/ })) {
+        kinds.add('selfrate');
+        await act(async () => { fireEvent.click(screen.getAllByRole('checkbox')[0]); });
+        await click('Continue');
+      } else if (screen.queryByRole('button', { name: 'I know it' })) { kinds.add('yesno'); await click('I know it'); }
+      else if (screen.queryByRole('group', { name: 'Words' })) {
+        kinds.add('order');
+        for (const b of screen.getAllByRole('button').filter((x) => x.closest('.ord-pool'))) await act(async () => { fireEvent.click(b); });
+        await click('Check');
+      } else if (document.querySelector('.ct-in')) {
+        kinds.add('ctest');
+        for (const inp of document.querySelectorAll<HTMLInputElement>('.ct-in')) fireEvent.change(inp, { target: { value: '口' } });
+        await click('Check');
+      } else if (document.querySelector('input.zh-in')) {
+        const inp = document.querySelector<HTMLInputElement>('input.zh-in')!;
+        expect(inp.getAttribute('lang')).toBe('zh-Hant-TW');
+        kinds.add(inp.getAttribute('aria-label')!.startsWith('The word') ? 'pinyin' : 'dictation');
+        fireEvent.change(inp, { target: { value: '今天天氣很好' } });
+        await click('Check');
+      } else if (screen.queryByRole('group', { name: 'Options' })) {
+        kinds.add(screen.queryByText('Which word fits?') ? 'gap' : screen.queryByText('Which one did you hear?') ? 'transcript' : 'choice');
         expect(screen.queryByText(/[a-zāáǎàēéěèīíǐìōóǒòūúǔù]{2,}\d?/u, { selector: 'ruby rt' })).toBeNull(); // no pinyin
         await act(async () => { fireEvent.click(screen.getAllByRole('button').find((b) => b.className.includes('opt'))!); });
         await click('Confirm');
       } else await click('Not sure, skip');
     }
+    expect([...kinds].sort()).toEqual(['choice', 'ctest', 'dictation', 'gap', 'order', 'pinyin', 'selfrate', 'transcript', 'yesno']);
     expect(screen.getByText('Your level')).toBeTruthy();
     expect(screen.getByText(/words you already know/)).toBeTruthy();
-    expect(screen.getByText(/You start at/)).toBeTruthy();
-    expect(screen.queryByText('Speaking')).toBeNull();
-    await click('Start learning');
+    expect(screen.getByLabelText(/^Writing: /)).toBeTruthy();
+    expect(screen.getByLabelText(/^Speaking: /).textContent).toContain('self-rated');
+    await click('See all my levels');
     await flush();
-    expect(window.location.hash).toBe('#/today');
+    expect(window.location.hash).toBe('#/level');
+    expect(screen.getByLabelText(/^Listening: (Pre-A1|A1|A2|B1)/)).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: /Retest · 5 min/ })).toHaveLength(4);
+    await act(async () => { navigate('#/today'); });
+    await flush();
     expect(screen.queryByRole('button', { name: /Find my level/ })).toBeNull();
     expect(engine.lastPlacement()).not.toBeNull();
   });
 
-  it('close = pause (with confirm); Today then offers Resume', async () => {
+  it('a per-skill retest from the Level page covers only that skill', async () => {
+    const engine = createMockEngine({ latency: 0, persist: false, speech: false });
+    await engine.setSettings({ onboarded: true, accessCode: 'right' });
+    window.history.replaceState(null, '', '/#/level');
+    render(<App engine={engine} />);
+    await flush(); await flush();
+    const writing = screen.getByRole('region', { name: /^Writing/ });
+    await act(async () => { fireEvent.click(writing.querySelector('button')!); });
+    await flush(); await flush();
+    expect(window.location.hash).toBe('#/placement?skills=writing');
+    let guard = 0;
+    while (!screen.queryByText('Your level') && guard++ < 20) {
+      const start = screen.queryByRole('button', { name: /Start|Continue|None of these yet/ });
+      if (start) await act(async () => { fireEvent.click(start); });
+      else await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Not sure, skip' })); });
+      await flush();
+    }
+    expect(engine.lastPlacement()!.skills).toEqual({});
+    expect(screen.getByText(/Nothing was measured/)).toBeTruthy();
+  });
+
+  it('close = pause (with confirm); the Level page and Today then offer Resume', async () => {
     const engine = createMockEngine({ latency: 0, persist: false, speech: false });
     await engine.setSettings({ onboarded: true, accessCode: 'right' });
     window.history.replaceState(null, '', '/#/placement');
     render(<App engine={engine} />);
     await flush(); await flush();
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Start' })); });
-    await act(async () => { fireEvent.keyDown(window, { key: 'y' }); });
     await flush();
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Pause the test' })); });
-    expect(screen.getByText('You can resume it from Today.')).toBeTruthy();
+    expect(screen.getByText('You can resume it from the Level page.')).toBeTruthy();
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Pause' })); });
     await flush(); await flush();
-    expect(window.location.hash).toBe('#/today');
+    expect(window.location.hash).toBe('#/level');
     expect(engine.placementInProgress()).toBe(true);
+    expect(screen.getByRole('button', { name: /Resume level test/ })).toBeTruthy();
+    await act(async () => { navigate('#/today'); });
+    await flush();
     expect(screen.getByRole('button', { name: /Resume level test/ })).toBeTruthy();
   });
 

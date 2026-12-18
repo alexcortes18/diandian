@@ -63,4 +63,6 @@ export const META = {
   status: 'status',
   /** The unfinished level test on this device (PlacementState in placement.ts). */
   placement: 'placement',
+  /** Sentence ids used by level tests on this device → ms epoch (not served again for 30 days). */
+  placementSeen: 'placementSeen',
 } as const;

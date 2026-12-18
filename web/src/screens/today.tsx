@@ -1,37 +1,28 @@
 // 01 Today: minutes, the 4-step plan, week dots, Continue. On a wide Mac the current step runs in the
 // D1 side panel next to the plan.
 import { SCENARIOS } from '../../api/_scenarios';
-import type { PlacementResult, PlanStep, Progress, Scenario, SkillBand, TodayPlan } from '../engine/types';
+import { bandText, SKILL_NAME } from '../engine/cefr';
+import type { PlanStep, Progress, Scenario, TodayPlan } from '../engine/types';
 import { Button, PlanStepRow, ProgressBar } from '../ui/components';
 import { useEngine, useEngineQuery, useSettings } from '../ui/engine-context';
-import { greeting, levelShort, longDate } from '../ui/format';
+import { greeting, longDate } from '../ui/format';
 import { Icon } from '../ui/icons';
 import { useMedia, WIDE } from '../ui/media';
 import { navigate, stepHash } from '../ui/router';
+import { SKILL_ORDER } from './level';
 import { SessionScreen } from './session';
 
-/** Skill bands from Progress (any device) or, failing that, the last finished level test. */
-export function skillBands(progress: Progress | undefined, last: PlacementResult | null): { listening?: SkillBand; reading?: SkillBand; speaking?: SkillBand; vocab?: SkillBand } {
-  const sk = progress?.skills ?? {};
-  return {
-    listening: sk.listening ?? last?.skills.listening,
-    reading: sk.reading ?? last?.skills.reading,
-    speaking: sk.speaking ?? last?.skills.speaking,
-    vocab: last?.skills.vocab,
-  };
-}
-
-/** "Find my level" while no test is finished; "Resume level test" while one is paused. */
+/** "Find my level" only while no test exists (→ the Level page); "Resume level test" while one is paused. */
 export function LevelTestCard() {
   const engine = useEngine();
   useSettings(); // re-render on engine changes
   const inProgress = engine.placementInProgress();
-  if (!inProgress && engine.lastPlacement()) return null;
+  if (!inProgress && engine.placementHistory().length) return null;
   return (
-    <button type="button" className="lt-card press" onClick={() => navigate('#/placement')}>
+    <button type="button" className="lt-card press" onClick={() => navigate(inProgress ? '#/placement' : '#/level')}>
       <span className="t">
         <b>{inProgress ? 'Resume level test' : 'Find my level'}</b>
-        <small>{inProgress ? 'Pick up where you left off' : 'About 15 min · pause any time'}</small>
+        <small>{inProgress ? 'Pick up where you left off' : 'A1–C2 per skill · about 5 min each'}</small>
       </span>
       <span className="go">{inProgress ? 'Resume' : 'Start'}<Icon name="chevron" size={18} stroke={2} /></span>
     </button>
@@ -83,8 +74,8 @@ function TodayPage({ plan, progress, scenario, now, onOpen }: {
   const engine = useEngine();
   const d = new Date();
   const dow = (d.getDay() + 6) % 7;
-  const skills = skillBands(progress, engine.lastPlacement());
-  const hasSkills = !!(skills.listening || skills.reading || skills.speaking);
+  const skills = { ...engine.skillLevels(), ...(progress?.skills ?? {}) };
+  const hasSkills = SKILL_ORDER.some((k) => skills[k]);
   const sub = (s: PlanStep) => {
     if (!s.available) return s.note ?? 'Not available';
     if (s.id === 'talk' && scenario) return <><span className="zh">{scenario.titleZh}</span> · {scenario.title}</>;
@@ -127,9 +118,10 @@ function TodayPage({ plan, progress, scenario, now, onOpen }: {
           </div>
           {hasSkills && (
             <div className="levels-line">
-              {[['Listening', skills.listening], ['Reading', skills.reading], ['Speaking', skills.speaking]]
-                .filter((x): x is [string, SkillBand] => !!x[1])
-                .map(([name, b], i) => <span key={name}>{i > 0 && ' · '}{name} <b>{levelShort(b.level)}</b></span>)}
+              {SKILL_ORDER.filter((k) => skills[k]).map((k, i) => (
+                <span key={k}>{i > 0 && ' · '}{SKILL_NAME[k]} <b>{bandText(skills[k]!)}</b></span>
+              ))}
+              <a href="#/level" className="lv-link" onClick={(e) => { e.preventDefault(); navigate('#/level'); }}> · Level</a>
             </div>
           )}
         </div>

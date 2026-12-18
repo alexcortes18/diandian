@@ -1,10 +1,11 @@
-// Phone tab bar (4 tabs) and Mac sidebar (D1).
+// Phone tab bar (5 tabs: Today · Practice · Talk · Level · Progress) and Mac sidebar (D1; Level between Progress and Search).
 import type { MouseEvent } from 'react';
 import { Icon } from './icons';
 import { navigate } from './router';
 
-export type TabKey = 'today' | 'practice' | 'talk' | 'progress';
-const TABS: [TabKey, string][] = [['today', 'Today'], ['practice', 'Practice'], ['talk', 'Talk'], ['progress', 'Progress']];
+export type TabKey = 'today' | 'practice' | 'talk' | 'level' | 'progress';
+const TABS: [TabKey, string][] = [['today', 'Today'], ['practice', 'Practice'], ['talk', 'Talk'], ['level', 'Level'], ['progress', 'Progress']];
+const SIDE: [TabKey, string][] = [['today', 'Today'], ['practice', 'Practice'], ['talk', 'Talk'], ['progress', 'Progress'], ['level', 'Level']];
 
 function go(e: MouseEvent, hash: string) {
   if (e.metaKey || e.ctrlKey || e.shiftKey) return;
@@ -31,7 +32,7 @@ export function Sidebar({ active, onSearch }: { active: TabKey | 'settings' | nu
         <span className="logo" aria-hidden="true"><i /><i /></span><b>點點</b>
       </a>
       <nav className="nav">
-        {TABS.map(([k, label]) => (
+        {SIDE.map(([k, label]) => (
           <a key={k} href={`#/${k}`} aria-current={k === active ? 'page' : undefined} onClick={(e) => go(e, `#/${k}`)}>
             <Icon name={k} size={20} />{label}
           </a>

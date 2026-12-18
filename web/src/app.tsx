@@ -7,6 +7,7 @@ import { MAC, useMedia } from './ui/media';
 import { Sidebar, Tabbar, type TabKey } from './ui/nav';
 import { WordBubbleProvider } from './ui/ruby';
 import { navigate, useRoute, type Route } from './ui/router';
+import { LevelScreen } from './screens/level';
 import { PlacementScreen } from './screens/placement';
 import { PracticeScreen } from './screens/practice';
 import { ProgressScreen, WordSearch } from './screens/progress';
@@ -49,7 +50,7 @@ export function App({ engine }: { engine: Engine }) {
 
 function tabOf(r: Route): TabKey | 'settings' | null {
   switch (r.name) {
-    case 'today': case 'practice': case 'progress': case 'settings': return r.name;
+    case 'today': case 'practice': case 'progress': case 'level': case 'settings': return r.name;
     case 'talk': return 'talk';
     default: return null;
   }
@@ -57,7 +58,7 @@ function tabOf(r: Route): TabKey | 'settings' | null {
 
 /** Screens that show the phone tab bar. Sessions, word detail, chat and summary are full screen. */
 function hasTabbar(r: Route): boolean {
-  return r.name === 'today' || r.name === 'practice' || r.name === 'progress' || (r.name === 'talk' && !r.scenario);
+  return r.name === 'today' || r.name === 'practice' || r.name === 'progress' || r.name === 'level' || (r.name === 'talk' && !r.scenario);
 }
 
 export function Shell() {
@@ -113,7 +114,8 @@ function Screen({ route }: { route: Route }) {
     case 'session': return <SessionScreen key={route.mode} mode={route.mode} />;
     case 'word': return <WordScreen key={route.id + (route.say ? ':say' : '')} id={route.id} say={route.say} />;
     case 'summary': return <SummaryScreen />;
-    case 'placement': return <PlacementScreen />;
+    case 'level': return <LevelScreen />;
+    case 'placement': return <PlacementScreen key={(route.skills ?? []).join(',')} skills={route.skills} restart={route.restart} />;
     case 'welcome': return null;
   }
 }

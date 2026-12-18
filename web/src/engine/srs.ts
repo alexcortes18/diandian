@@ -124,6 +124,8 @@ export class SrsState {
   fullReplays = 0;
   /** Latest finished level test (by (ts, id)) from any device. */
   lastPlacement: PlacementResult | null = null;
+  /** Every finished level test, in log order (oldest first). */
+  placements: PlacementResult[] = [];
 
   get size(): number {
     return this.events.length;
@@ -185,6 +187,7 @@ export class SrsState {
     this.wordsRec.clear();
     this.days.clear();
     this.lastPlacement = null;
+    this.placements = [];
     for (const e of this.events) this.apply(e);
   }
 
@@ -239,7 +242,10 @@ export class SrsState {
   private apply(e: AnswerEvent): void {
     if (e.kind === 'placement') {
       const r = e.data as unknown as PlacementResult | undefined;
-      if (r && typeof r === 'object' && r.skills && typeof r.skills === 'object') this.lastPlacement = r;
+      if (r && typeof r === 'object' && r.skills && typeof r.skills === 'object') {
+        this.lastPlacement = r;
+        this.placements.push(r);
+      }
       return;
     }
     if (e.kind === 'talk') {

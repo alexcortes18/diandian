@@ -14,7 +14,9 @@ import {
 } from './srs';
 import { studyDay, weekDays } from './day';
 import { fetchStatus, isOnline, SyncClient } from './sync';
-import { isPlacementState, newPlacementState, PlacementImpl, type PlacementDeps, type PlacementState } from './placement';
+import { ALL_SKILLS, isPlacementState, newPlacementState, PlacementImpl, REUSE_DAYS, type PlacementDeps, type PlacementState } from './placement';
+import { skillLevelsOf } from './cefr';
+export { skillLevelsOf } from './cefr';
 import {
   LEVEL_NAMES,
   type AnswerEvent,
@@ -33,6 +35,8 @@ import {
   type Sentence,
   type Session,
   type SessionMode,
+  type Skill,
+  type SkillBand,
   type SessionSummary,
   type Settings,
   type StatusResponse,
@@ -119,6 +123,8 @@ class EngineImpl implements Engine {
   private placementSaved: PlacementState | null = null;
   /** The level test object handed out by placement() (same object while it runs). */
   private placementLive: PlacementImpl | null = null;
+  /** Sentence ids recently used by level tests on this device. */
+  private placementSeen: Record<string, number> = {};
 
   constructor(o: EngineOptions) {
     const f = o.fetch ?? ((...args: Parameters<typeof fetch>) => globalThis.fetch(...args));
@@ -183,6 +189,8 @@ class EngineImpl implements Engine {
     if (status && status.code === this.settingsVal.accessCode) this.statusCache = status;
     const saved = await db.getMeta<unknown>(META.placement).catch(() => undefined);
     this.placementSaved = isPlacementState(saved) && !saved.result ? saved : null;
+    const seen = await db.getMeta<Record<string, number>>(META.placementSeen).catch(() => undefined);
+    this.placementSeen = seen && typeof seen === 'object' ? seen : {};
 
     this.pack = (await loadContent(db, this.opts.fetch, this.opts.contentBase)).pack;
 
@@ -442,20 +450,24 @@ class EngineImpl implements Engine {
 
   /* ───────────── placement (level test, CONTRACTS §7) ───────────── */
 
-  async placement(opts: { restart?: boolean } = {}): Promise<Placement> {
+  async placement(opts: { restart?: boolean; skills?: Skill[] } = {}): Promise<Placement> {
     await this.init();
     await this.ensureStatus();
+    const want = opts.skills?.length ? ALL_SKILLS.filter((s) => opts.skills!.includes(s)) : null;
+    const same = (st: PlacementState) => !want || (st.skills.length === want.length && want.every((s) => st.skills.includes(s)));
     const live = this.placementLive;
-    if (live && !live.state.result && !opts.restart) return live;
+    if (live && !live.state.result && !opts.restart && same(live.state)) return live;
     let state: PlacementState | null = null;
     if (!opts.restart) {
       const saved = await this.db?.getMeta<unknown>(META.placement).catch(() => undefined);
       if (isPlacementState(saved) && !saved.result) state = saved;
       else if (this.placementSaved) state = this.placementSaved;
+      // A paused test of other skills is replaced by the one asked for.
+      if (state && !same(state)) state = null;
     }
     if (!state) {
       if (this.placementSaved || live) await this.savePlacement(null);
-      state = newPlacementState(this.placementDeps);
+      state = newPlacementState(this.placementDeps, want ?? ALL_SKILLS);
     }
     this.placementLive = new PlacementImpl(this.placementDeps, state);
     return this.placementLive;
@@ -467,6 +479,14 @@ class EngineImpl implements Engine {
 
   lastPlacement(): PlacementResult | null {
     return this.srs.lastPlacement;
+  }
+
+  placementHistory(): PlacementResult[] {
+    return this.srs.placements.slice();
+  }
+
+  skillLevels(): Partial<Record<Skill | 'vocab', SkillBand>> {
+    return skillLevelsOf(this.srs.placements);
   }
 
   private get placementDeps(): PlacementDeps {
@@ -481,6 +501,20 @@ class EngineImpl implements Engine {
       onFinished: () => {
         this.placementSaved = null;
         this.emit();
+      },
+      previous: () => this.skillLevels(),
+      recent: () => {
+        const cutoff = this.opts.now() - REUSE_DAYS * 86_400_000;
+        return new Set(Object.entries(this.placementSeen).filter(([, ts]) => ts >= cutoff).map(([id]) => id));
+      },
+      remember: async (refs) => {
+        const now = this.opts.now();
+        const cutoff = now - REUSE_DAYS * 86_400_000;
+        const next: Record<string, number> = {};
+        for (const [id, ts] of Object.entries(this.placementSeen)) if (ts >= cutoff) next[id] = ts;
+        for (const id of refs) next[id] = now;
+        this.placementSeen = next;
+        await this.db?.setMeta(META.placementSeen, next).catch(() => undefined);
       },
     };
   }
@@ -552,7 +586,7 @@ class EngineImpl implements Engine {
       minutesToday: Math.round((stat?.ms ?? 0) / 60_000),
       week: weekDays(now).map((d) => studied(this.srs.days.get(d))),
       forecast: forecast(this.core, now, 7),
-      skills: skillsOf(this.srs.lastPlacement),
+      skills: skillsOf(this.skillLevels()),
     };
   }
 
@@ -720,12 +754,9 @@ class EngineImpl implements Engine {
   }
 }
 
-function skillsOf(r: PlacementResult | null): Progress['skills'] {
-  if (!r?.skills) return {};
+function skillsOf(levels: Partial<Record<Skill | 'vocab', SkillBand>>): Progress['skills'] {
   const out: Progress['skills'] = {};
-  if (r.skills.listening) out.listening = r.skills.listening;
-  if (r.skills.reading) out.reading = r.skills.reading;
-  if (r.skills.speaking) out.speaking = r.skills.speaking;
+  for (const k of ALL_SKILLS) if (levels[k]) out[k] = levels[k];
   return out;
 }
 

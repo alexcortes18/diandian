@@ -7,7 +7,9 @@ import { signOut } from '../ui/auth';
 import { Confirm, ProgressBar, Segmented, Switch, TopBar, useToast } from '../ui/components';
 import { useEngine, useEngineVersion, useSettings } from '../ui/engine-context';
 import { Icon } from '../ui/icons';
-import { levelShort, shortDate, timeAgo } from '../ui/format';
+import { timeAgo } from '../ui/format';
+import { bandText, SKILL_NAME } from '../engine/cefr';
+import { SKILL_ORDER } from './level';
 import { useMedia, MAC } from '../ui/media';
 import { navigate } from '../ui/router';
 import { useApiStatus } from '../ui/status';
@@ -48,7 +50,8 @@ export function SettingsScreen() {
   };
 
   const data = status?.ok ? status.data : null;
-  const placement = engine.lastPlacement();
+  const levels = engine.skillLevels();
+  const tested = SKILL_ORDER.flatMap((k) => (levels[k] ? [[k, levels[k]!] as const] : []));
   const inProgress = engine.placementInProgress();
   const budget = data?.budget;
   const standalone = typeof window !== 'undefined' && (window.matchMedia?.('(display-mode: standalone)').matches || (navigator as unknown as { standalone?: boolean }).standalone === true);
@@ -127,15 +130,15 @@ export function SettingsScreen() {
 
       <div className="grp"><div className="label">Level</div>
         <div className="r">
-          <span>{inProgress ? 'Level test paused' : 'Level test'}
+          <span>{inProgress ? 'Level test paused' : 'Level per skill'}
             <span className="sub-note">
-              {placement
-                ? <>{shortDate(placement.finished)} · Listening {levelShort(placement.skills.listening.level)} · Reading {levelShort(placement.skills.reading.level)}{placement.skills.speaking ? <> · Speaking {levelShort(placement.skills.speaking.level)}</> : null} · Vocabulary {levelShort(placement.skills.vocab.level)}</>
-                : inProgress ? 'Resume where you left off' : 'Not taken yet · about 15 min'}
+              {tested.length
+                ? tested.map(([k, b], i) => <span key={k}>{i > 0 && ' · '}{SKILL_NAME[k]} {bandText(b)}</span>)
+                : inProgress ? 'Resume where you left off' : 'Not tested yet · about 5 min per skill'}
             </span>
           </span>
-          <button type="button" className="text-btn accent press" style={{ whiteSpace: 'nowrap' }} onClick={() => navigate('#/placement')}>
-            {inProgress ? 'Resume' : placement ? 'Retake level test' : 'Find my level'}
+          <button type="button" className="text-btn accent press" style={{ whiteSpace: 'nowrap' }} onClick={() => navigate(inProgress ? '#/placement' : '#/level')}>
+            {inProgress ? 'Resume' : 'Open Level'}
           </button>
         </div>
       </div>

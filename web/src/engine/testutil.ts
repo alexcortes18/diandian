@@ -209,7 +209,8 @@ export function placementPack(o: { perLevel?: number; sentPerLevel?: number; ban
         id,
         hanzi,
         forms: [],
-        pinyin: `pa${wn}`,
+        // three words share each toneless pinyin (near-homophones for the 聽音辨字 items)
+        pinyin: `pa${lv}x${Math.floor(i / 3)}`,
         syl: ['pā', 'pā'],
         tones: [1, 1],
         zhuyin: ['ㄆㄚ', 'ㄆㄚ'],
@@ -252,7 +253,8 @@ export function placementPack(o: { perLevel?: number; sentPerLevel?: number; ban
         return a + b + (lv >= 4 && i % 4 === 0 ? byLevel[lv][(i + 9) % perLevel].hanzi[0] : '');
       });
     }
-    placement = { pseudo };
+    // one Simplified stand-in (U+9F00) for the first character of the first word, for the s2t normalization
+    placement = { pseudo, s2t: { [String.fromCodePoint(0x9f00)]: words[0].hanzi[0] } };
   }
   const manifest: Manifest = {
     version,

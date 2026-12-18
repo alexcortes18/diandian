@@ -1,23 +1,35 @@
 // Hash routes (CONTRACTS §6), no router library.
 import { useEffect, useState } from 'react';
-import type { SessionMode } from '../engine/types';
+import type { SessionMode, Skill } from '../engine/types';
 
 export type Route =
   | { name: 'today' }
   | { name: 'practice' }
   | { name: 'talk'; scenario?: string }
   | { name: 'progress' }
+  | { name: 'level' }
   | { name: 'settings' }
   | { name: 'session'; mode: SessionMode }
   | { name: 'word'; id: string; say?: boolean }
   | { name: 'summary' }
-  | { name: 'placement' }
+  | { name: 'placement'; skills?: Skill[]; restart?: boolean }
   | { name: 'welcome' };
+
+const SKILLS: Skill[] = ['listening', 'reading', 'speaking', 'writing'];
+
+/** `#/placement?skills=writing,reading` → the skills to test (unknown names dropped). */
+function skillsParam(query: string): Skill[] | undefined {
+  const m = /(?:^|&)skills=([^&]*)/.exec(query);
+  if (!m) return undefined;
+  const list = decodeURIComponent(m[1]).split(',').filter((s): s is Skill => SKILLS.includes(s as Skill));
+  return list.length ? list : undefined;
+}
 
 const MODES: SessionMode[] = ['review', 'new', 'speaking', 'cloze', 'listening', 'mixed', 'verify'];
 
 export function parseRoute(hash: string): Route {
-  const parts = hash.replace(/^#\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
+  const [path, query = ''] = hash.replace(/^#\/?/, '').split('?');
+  const parts = path.split('/').filter(Boolean).map(decodeURIComponent);
   const [head, a, b] = parts;
   switch (head) {
     case 'practice': return { name: 'practice' };
@@ -26,7 +38,12 @@ export function parseRoute(hash: string): Route {
     case 'settings': return { name: 'settings' };
     case 'summary': return { name: 'summary' };
     case 'welcome': return { name: 'welcome' };
-    case 'placement': return { name: 'placement' };
+    case 'level': return { name: 'level' };
+    case 'placement': {
+      const skills = skillsParam(query);
+      const restart = /(?:^|&)restart=1(?:&|$)/.test(query);
+      return { name: 'placement', ...(skills ? { skills } : {}), ...(restart ? { restart } : {}) };
+    }
     case 'session':
       return MODES.includes(a as SessionMode) ? { name: 'session', mode: a as SessionMode } : { name: 'today' };
     case 'word':
@@ -40,6 +57,7 @@ export function routeToHash(r: Route): string {
     case 'talk': return r.scenario ? `#/talk/${encodeURIComponent(r.scenario)}` : '#/talk';
     case 'session': return `#/session/${r.mode}`;
     case 'word': return `#/word/${encodeURIComponent(r.id)}${r.say ? '/say' : ''}`;
+    case 'placement': return placementHash(r.skills, r.restart);
     default: return `#/${r.name}`;
   }
 }
@@ -77,4 +95,10 @@ export function useRoute(): Route {
 export function stepHash(step: 'review' | 'new' | 'speaking' | 'talk', scenario?: string): string {
   if (step === 'talk') return scenario ? `#/talk/${scenario}` : '#/talk';
   return `#/session/${step}`;
+}
+
+/** The level test for some skills (all when none given); `restart` discards a paused one. */
+export function placementHash(skills?: Skill[], restart?: boolean): string {
+  const q = [skills?.length ? `skills=${skills.join(',')}` : '', restart ? 'restart=1' : ''].filter(Boolean).join('&');
+  return q ? `#/placement?${q}` : '#/placement';
 }

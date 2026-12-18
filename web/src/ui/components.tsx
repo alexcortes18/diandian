@@ -3,7 +3,8 @@
 import { useEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from 'react';
 import type { Grade, PlanStep, ReadingMode, SkillBand } from '../engine/types';
 import { useEngine, useSettings } from './engine-context';
-import { humanInterval, levelCefr, levelShort } from './format';
+import { cefrIndex, cefrOf, rangeText } from '../engine/cefr';
+import { humanInterval, levelShort } from './format';
 import { Icon } from './icons';
 import { goBack } from './router';
 
@@ -184,21 +185,26 @@ export function Confirm({ title, body, confirm, cancel = 'Cancel', onConfirm, on
   );
 }
 
-/** Skill bands as in 08 Results: name, "L2 · A2", and a 7-step ladder (one step per TOCFL level). */
+/** Skill bands (Progress): name, CEFR band (range when uncertain) with the TOCFL level, and a Pre-A1…C2 ladder. */
 export function SkillBands({ bands }: { bands: { name: string; band?: SkillBand }[] }) {
   return (
     <div className="skills">
-      {bands.map(({ name, band }) => (
-        <div className="sk" key={name} aria-label={band ? `${name}: ${band.label}` : `${name}: not measured`}>
-          <div className="l">
-            <b>{name}</b>
-            {band ? <span>{levelShort(band.level)} <small>· {levelCefr(band.level)}</small></span> : <span className="faint">Not measured</span>}
+      {bands.map(({ name, band }) => {
+        const at = band ? cefrIndex(band.cefr ?? cefrOf(band.level)) : -1;
+        return (
+          <div className="sk" key={name} aria-label={band ? `${name}: ${rangeText(band)}` : `${name}: not measured`}>
+            <div className="l">
+              <b>{name}</b>
+              {band
+                ? <span>{rangeText(band)} <small>· {levelShort(band.level)}{band.flags?.includes('self-rated') ? ' · self-rated' : band.flags?.includes('provisional') ? ' · provisional' : ''}</small></span>
+                : <span className="faint">Not measured</span>}
+            </div>
+            <div className="lad" aria-hidden="true">
+              {[0, 1, 2, 3, 4, 5, 6].map((i) => <i key={i} className={i <= at ? 'on' : ''} />)}
+            </div>
           </div>
-          <div className="lad" aria-hidden="true">
-            {[0, 1, 2, 3, 4, 5, 6].map((i) => <i key={i} className={band && i <= band.level ? 'on' : ''} />)}
-          </div>
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 }

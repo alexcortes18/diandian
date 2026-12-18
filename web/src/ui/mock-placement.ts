@@ -1,103 +1,123 @@
-// Mock level test (Placement, types.ts §6) for the mock engine: a short fixed item bank in all four sections,
-// progress, pause/resume, skip section, and a believable result. The real adaptive test is agent G's (src/engine).
+// Mock level test (Placement, types.ts §6) for the mock engine: a short fixed bank with every item kind per skill
+// (self-rating, vocabulary, reading, listening, writing, speaking), progress, pause/resume, skip section, and a
+// believable per-skill CEFR result. The real adaptive test is in src/engine/placement.ts.
+import { CAN_DO, cefrOf } from '../engine/cefr';
 import type {
-  LevelIndex, Placement, PlacementAnswer, PlacementItem, PlacementProgress, PlacementResult, PlacementSection, SkillBand, Tone,
+  LevelIndex, Placement, PlacementAnswer, PlacementItem, PlacementProgress, PlacementResult, PlacementSection, Skill, SkillBand,
 } from '../engine/types';
 import { LEVEL_NAMES } from '../engine/types';
 
-type Raw =
-  | { kind: 'yesno'; hanzi: string; real: boolean; check?: { options: string[] } }
-  | { kind: 'reading'; hanzi: string; options: string[] }
-  | { kind: 'listen'; text: string; options: string[] }
-  | { kind: 'speak'; target: string; syl: string[]; tones: Tone[] };
+type Raw = PlacementItem extends infer T ? (T extends { id: string } ? Omit<T, 'id'> : never) : never;
+interface Entry { raw: Raw; right?: number | string | string[]; real?: boolean; check?: string[] }
 
-/** First option is the right one; the item shuffles them. */
-const BANK: Record<PlacementSection, Raw[]> = {
+const BANK: Record<Exclude<PlacementSection, 'self'>, Entry[]> = {
   vocab: [
-    { kind: 'yesno', hanzi: '喜歡', real: true, check: { options: ['to like', 'to wash', 'to borrow', 'to be afraid'] } },
-    { kind: 'yesno', hanzi: '木店', real: false },
-    { kind: 'yesno', hanzi: '計程車', real: true },
-    { kind: 'yesno', hanzi: '習慣', real: true, check: { options: ['habit; to be used to', 'weather', 'kitchen', 'to practise'] } },
-    { kind: 'yesno', hanzi: '天杯', real: false },
-    { kind: 'yesno', hanzi: '經驗', real: true },
-    { kind: 'yesno', hanzi: '機會', real: true },
+    { raw: { kind: 'yesno', section: 'vocab', hanzi: '喜歡' }, real: true, check: ['to like', 'to wash', 'to borrow', 'to be afraid'] },
+    { raw: { kind: 'yesno', section: 'vocab', hanzi: '木店' }, real: false },
+    { raw: { kind: 'yesno', section: 'vocab', hanzi: '計程車' }, real: true },
+    { raw: { kind: 'yesno', section: 'vocab', hanzi: '經驗' }, real: true },
   ],
   reading: [
-    { kind: 'reading', hanzi: '我每天早上坐捷運去公司。', options: ['I take the MRT to work every morning.', 'I walk to school every morning.', 'I take a taxi home every evening.', 'My office is next to the MRT station.'] },
-    { kind: 'reading', hanzi: '小美每天早上七點起床，八點坐捷運去公司。中午她常常去便利商店買午餐。', options: ['Xiaomei often buys lunch at a convenience store.', 'Xiaomei gets up at eight and drives to work.', 'Xiaomei works at a convenience store.', 'Xiaomei never eats lunch.'] },
-    { kind: 'reading', hanzi: '這家店的牛肉麵又便宜又好吃。', options: ['The beef noodles at this shop are cheap and tasty.', 'This shop only sells expensive noodles.', 'The beef noodle shop is closed today.', 'I want to open a noodle shop.'] },
+    { raw: { kind: 'choice', section: 'reading', hanzi: '我每天早上坐捷運去公司。', options: ['I take the MRT to work every morning.', 'I walk to school every morning.', 'I take a taxi home every evening.', 'My office is next to the MRT station.'] }, right: 0 },
+    { raw: { kind: 'gap', section: 'reading', before: '這家店的牛肉麵又便宜又', after: '。', options: ['好吃', '好看', '好聽', '好玩'] }, right: 0 },
+    { raw: { kind: 'ctest', section: 'reading', parts: [{ text: '小美每天早上七點' }, { shown: '起', missing: 1 }, { text: '，八點坐捷運去' }, { shown: '公', missing: 1 }, { text: '。中午她常常去便利' }, { shown: '商', missing: 1 }, { text: '買午餐。' }] }, right: ['床', '司', '店'] },
   ],
   listening: [
-    { kind: 'listen', text: '請問，捷運站在哪裡？', options: ['Excuse me, where is the MRT station?', 'Excuse me, how much is this?', 'Is the bus stop far from here?', 'When does the MRT close?'] },
-    { kind: 'listen', text: '我想要一杯珍珠奶茶，半糖少冰。', options: ["I'd like a bubble tea, half sugar, less ice.", "I'd like a black tea with no ice.", 'Two cups of milk tea, please.', "I don't drink sweet drinks."] },
-    { kind: 'listen', text: '明天下雨的話，我們就不去爬山了。', options: ["If it rains tomorrow, we won't go hiking.", 'It rained yesterday, so we stayed home.', "Tomorrow we'll go hiking in the rain.", 'We go hiking every weekend.'] },
+    { raw: { kind: 'listen', section: 'listening', audioUrl: null, text: '請問，捷運站在哪裡？', options: ['Excuse me, where is the MRT station?', 'Excuse me, how much is this?', 'Is the bus stop far from here?', 'When does the MRT close?'], plays: 2 }, right: 0 },
+    { raw: { kind: 'transcript', section: 'listening', audioUrl: null, text: '我想買一杯珍珠奶茶。', options: ['我想買一杯珍珠奶茶。', '我想賣一杯珍珠奶茶。', '我想買一杯真珠奶茶。', '我想買一被珍珠奶茶。'], plays: 2 }, right: 0 },
+    { raw: { kind: 'dictation', section: 'listening', audioUrl: null, text: '明天會下雨。', length: 5, plays: 1 }, right: '明天會下雨' },
+  ],
+  writing: [
+    { raw: { kind: 'pinyin', section: 'writing', before: '我們叫一輛', after: '去機場吧。', pinyin: 'jìchéngchē', syl: ['jì', 'chéng', 'chē'], tones: [4, 2, 1], en: 'taxi', length: 3 }, right: '計程車' },
+    { raw: { kind: 'order', section: 'writing', tiles: ['喝', '我', '茶', '喜歡'], en: 'I like drinking tea.' }, right: ['我', '喜歡', '喝', '茶'] },
+    { raw: { kind: 'dictation', section: 'writing', audioUrl: null, text: '今天天氣很好。', length: 6, plays: 2 }, right: '今天天氣很好' },
   ],
   speaking: [
-    { kind: 'speak', target: '我喜歡喝茶。', syl: ['wǒ', 'xǐ', 'huān', 'hē', 'chá', ''], tones: [3, 3, 1, 1, 2, 0] },
-    { kind: 'speak', target: '今天天氣很好。', syl: ['jīn', 'tiān', 'tiān', 'qì', 'hěn', 'hǎo', ''], tones: [1, 1, 1, 4, 3, 3, 0] },
+    { raw: { kind: 'repeat', section: 'speaking', audioUrl: null, text: '我喜歡喝茶。', syl: ['wǒ', 'xǐ', 'huān', 'hē', 'chá', ''], tones: [3, 3, 1, 1, 2, 0] } },
+    { raw: { kind: 'speak', section: 'speaking', target: '今天天氣很好。', syl: ['jīn', 'tiān', 'tiān', 'qì', 'hěn', 'hǎo', ''], tones: [1, 1, 1, 4, 3, 3, 0] } },
   ],
 };
 
-function shuffleIdx(n: number, seed: number): number[] {
-  const out = Array.from({ length: n }, (_, i) => i);
-  let s = seed || 1;
-  for (let i = n - 1; i > 0; i--) {
-    s = (s * 9301 + 49297) % 233280;
-    const j = Math.floor((s / 233280) * (i + 1));
-    [out[i], out[j]] = [out[j], out[i]];
-  }
-  return out;
-}
-
-interface Built { item: PlacementItem; right?: number; real?: boolean; check?: Raw }
-interface Logged { section: PlacementSection; ok: boolean; skipped: boolean }
+interface Logged { section: PlacementSection; score: number; skipped: boolean }
 
 export interface MockPlacementHost {
   now: () => number;
   wait: <T>(v: T) => Promise<T>;
   speech: boolean;
+  skills?: Skill[];
   onFinish: (r: PlacementResult) => void;
   onChange: () => void;
 }
 
-export function createMockPlacement(host: MockPlacementHost, n: number): Placement & { finished: boolean } {
+const ORDER: Skill[] = ['reading', 'listening', 'writing', 'speaking'];
+
+export function createMockPlacement(host: MockPlacementHost, n: number): Placement & { finished: boolean; skills: Skill[] } {
   const id = `mockpl${n}`;
-  const sections: PlacementSection[] = host.speech ? ['vocab', 'reading', 'listening', 'speaking'] : ['vocab', 'reading', 'listening'];
-  const queue: { section: PlacementSection; raw: Raw; isCheck?: boolean }[] = sections.flatMap((s) => BANK[s].map((raw) => ({ section: s, raw })));
-  const total0 = queue.length + 2; // + the meaning checks
+  const skills = ORDER.filter((s) => !host.skills?.length || host.skills.includes(s));
+  const all: PlacementSection[] = ['self', ...skills.flatMap((s): PlacementSection[] => (s === 'reading' ? ['vocab', 'reading'] : [s]))];
+  const queue: { section: PlacementSection; e: Entry; isCheck?: boolean }[] = [];
+  for (const s of skills) if (s !== 'speaking' || host.speech) queue.push({ section: 'self', e: { raw: { kind: 'selfrate', section: 'self', skill: s, statements: CAN_DO[s] } } });
+  for (const sec of all) {
+    if (sec === 'self') continue;
+    if (sec === 'speaking' && !host.speech) {
+      queue.push({ section: 'speaking', e: { raw: { kind: 'selfrate', section: 'speaking', skill: 'speaking', mode: 'production', statements: CAN_DO.speaking } } });
+      queue.push({ section: 'speaking', e: { raw: { kind: 'selfrate', section: 'speaking', skill: 'speaking', mode: 'interaction', statements: CAN_DO.interaction } } });
+    } else for (const e of BANK[sec]) queue.push({ section: sec, e });
+  }
+  const sections = all.filter((sec) => queue.some((q) => q.section === sec));
+  const total0 = queue.length + 1;
   let pos = 0, seq = 0;
-  let served: Built | null = null;
+  let served: { item: PlacementItem; e: Entry; isCheck?: boolean } | null = null;
   const log: Logged[] = [];
   let paused = false;
 
-  const build = (q: (typeof queue)[number]): Built => {
+  const mix = (opts: string[], right: number) => {
+    const order = opts.map((_, i) => i).sort((a, b) => ((a * 7 + seq * 3 + n) % 5) - ((b * 7 + seq * 3 + n) % 5));
+    return { options: order.map((i) => opts[i]), right: order.indexOf(right) };
+  };
+  const build = (q: (typeof queue)[number]) => {
     const iid = `${id}-${++seq}`;
-    const r = q.raw;
-    const mix = (opts: string[]) => { const order = shuffleIdx(opts.length, seq * 7 + n); return { options: order.map((i) => opts[i]), right: order.indexOf(0) }; };
-    if (r.kind === 'yesno' && q.isCheck) { const m = mix(r.check!.options); return { item: { kind: 'choice', id: iid, section: 'vocab', hanzi: r.hanzi, options: m.options }, right: m.right }; }
-    if (r.kind === 'yesno') return { item: { kind: 'yesno', id: iid, section: 'vocab', hanzi: r.hanzi }, real: r.real, check: r.check ? r : undefined };
-    if (r.kind === 'reading') { const m = mix(r.options); return { item: { kind: 'choice', id: iid, section: 'reading', hanzi: r.hanzi, options: m.options }, right: m.right }; }
-    if (r.kind === 'listen') { const m = mix(r.options); return { item: { kind: 'listen', id: iid, section: 'listening', audioUrl: null, text: r.text, options: m.options }, right: m.right }; }
-    return { item: { kind: 'speak', id: iid, section: 'speaking', target: r.target, syl: r.syl, tones: r.tones } };
+    const r = q.e.raw;
+    if (q.isCheck && r.kind === 'yesno') {
+      const m = mix(q.e.check!, 0);
+      return { item: { kind: 'choice', id: iid, section: 'vocab', hanzi: r.hanzi, options: m.options } as PlacementItem, e: { ...q.e, right: m.right }, isCheck: true };
+    }
+    if ('options' in r && typeof q.e.right === 'number' && r.kind !== 'gap') {
+      const m = mix(r.options, q.e.right);
+      return { item: { ...r, id: iid, options: m.options } as PlacementItem, e: { ...q.e, right: m.right } };
+    }
+    return { item: { ...r, id: iid } as PlacementItem, e: q.e };
   };
 
-  const bandOf = (s: PlacementSection): SkillBand => {
-    const rs = log.filter((x) => x.section === s);
-    const frac = rs.length ? rs.filter((x) => x.ok).length / rs.length : 0;
-    const level = Math.max(0, Math.min(6, Math.round(1 + frac * 3))) as LevelIndex;
-    return { level, label: LEVEL_NAMES[level], measured: new Date(host.now()).toISOString() };
+  const bandOf = (s: Skill): SkillBand | undefined => {
+    const secs: PlacementSection[] = s === 'reading' ? ['reading'] : [s];
+    const rs = log.filter((x) => secs.includes(x.section) && !x.skipped);
+    if (!rs.length) return undefined;
+    const frac = rs.reduce((a, x) => a + x.score, 0) / rs.length;
+    const level = Math.max(0, Math.min(s === 'writing' || s === 'speaking' ? 4 : 6, Math.round(1 + frac * 3))) as LevelIndex;
+    const cefr = cefrOf(level);
+    const b: SkillBand = { level, label: `${cefr} · ${LEVEL_NAMES[level]}`, measured: new Date(host.now()).toISOString(), cefr, theta: level + 1.2, se: 0.55 };
+    if (frac < 0.9 && level < 6) b.range = [cefr, cefrOf(level + 1)];
+    if (s === 'speaking' && !host.speech) b.flags = ['self-rated'];
+    if (s === 'listening' && level > 3) b.flags = ['provisional'];
+    return b;
   };
 
-  const p: Placement & { finished: boolean } = {
+  const p: Placement & { finished: boolean; skills: Skill[] } = {
     id,
+    skills,
     finished: false,
     progress(): PlacementProgress {
-      const section = (queue[pos] ?? queue[queue.length - 1]).section;
+      const cur = queue[pos] ?? queue[queue.length - 1];
+      const section = cur.section;
+      const inSec = queue.filter((q) => q.section === section);
+      const doneInSec = queue.slice(0, pos).filter((q) => q.section === section).length;
       const left = queue.length - pos;
       return {
         section, sectionIndex: sections.indexOf(section) + 1, sections: sections.length,
         fraction: Math.min(1, log.length / Math.max(total0, log.length + left)),
-        minutesLeft: Math.max(1, Math.round(left * 0.8)),
+        minutesLeft: Math.max(1, Math.round(left * 0.5)),
+        sectionFraction: inSec.length ? doneInSec / inSec.length : 0,
       };
     },
     async next() {
@@ -108,13 +128,18 @@ export function createMockPlacement(host: MockPlacementHost, n: number): Placeme
     },
     async answer(item, a: PlacementAnswer) {
       const b = served && served.item.id === item.id ? served : null;
-      let ok = false;
+      let score = 0;
+      const right = b?.e.right;
       if (a.kind === 'yesno') {
-        ok = b?.real ? a.yes : !a.yes;
-        if (a.yes && b?.real && b.check) queue.splice(pos + 1, 0, { section: 'vocab', raw: b.check, isCheck: true });
-      } else if (a.kind === 'choice') ok = a.index === b?.right;
-      else if (a.kind === 'speak') ok = a.score >= 70;
-      log.push({ section: item.section, ok, skipped: a.kind === 'skip' });
+        score = b?.e.real ? (a.yes ? 1 : 0) : a.yes ? 0 : 1;
+        if (a.yes && b?.e.real && b.e.check && !b.isCheck) queue.splice(pos + 1, 0, { section: 'vocab', e: b.e, isCheck: true });
+      } else if (a.kind === 'choice') score = a.index === right ? 1 : 0;
+      else if (a.kind === 'typed') score = typeof right === 'string' && a.text.replace(/[^\p{Script=Han}]/gu, '') === right ? 1 : 0;
+      else if (a.kind === 'gaps' && Array.isArray(right)) score = a.texts.filter((t, i) => t.trim() === right[i]).length / right.length;
+      else if (a.kind === 'order' && item.kind === 'order' && Array.isArray(right)) score = a.order.map((i) => item.tiles[i]).join('') === right.join('') ? 1 : 0.3;
+      else if (a.kind === 'speak') score = a.score / 100;
+      else if (a.kind === 'selfrate') score = a.can.filter(Boolean).length / Math.max(1, a.can.length);
+      log.push({ section: item.section, score, skipped: a.kind === 'skip' });
       pos++;
       served = null;
       host.onChange();
@@ -122,18 +147,23 @@ export function createMockPlacement(host: MockPlacementHost, n: number): Placeme
     },
     skipSection() {
       const s = queue[pos]?.section;
-      while (pos < queue.length && queue[pos].section === s) { log.push({ section: s!, ok: false, skipped: true }); pos++; }
+      while (pos < queue.length && queue[pos].section === s) { log.push({ section: s!, score: 0, skipped: true }); pos++; }
       host.onChange();
     },
     async pause() { paused = true; served = null; host.onChange(); await host.wait(undefined); },
     async finish() {
-      const skills: PlacementResult['skills'] = { vocab: bandOf('vocab'), reading: bandOf('reading'), listening: bandOf('listening') };
-      if (sections.includes('speaking') && log.some((x) => x.section === 'speaking' && !x.skipped)) skills.speaking = bandOf('speaking');
-      const vocabFrac = log.filter((x) => x.section === 'vocab' && x.ok).length / Math.max(1, log.filter((x) => x.section === 'vocab').length);
+      const out: PlacementResult['skills'] = {};
+      for (const s of skills) { const b = bandOf(s); if (b) out[s] = b; }
+      const voc = log.filter((x) => x.section === 'vocab' && !x.skipped);
+      const vocabFrac = voc.reduce((a, x) => a + x.score, 0) / Math.max(1, voc.length);
       const knownWords = Math.round((120 + vocabFrac * 900) / 10) * 10;
+      if (skills.includes('reading') && voc.length) {
+        const level = Math.round(1 + vocabFrac * 3) as LevelIndex;
+        out.vocab = { level, label: `${cefrOf(level)} · ${LEVEL_NAMES[level]}`, measured: new Date(host.now()).toISOString(), cefr: cefrOf(level), words: knownWords };
+      }
       const result: PlacementResult = {
-        id, finished: new Date(host.now()).toISOString(), skills, seeded: Math.round(knownWords * 0.9), knownWords,
-        startLevel: Math.min(skills.vocab.level, skills.reading.level) as LevelIndex,
+        id, finished: new Date(host.now()).toISOString(), skills: out, seeded: out.vocab ? Math.round(knownWords * 0.9) : 0, knownWords,
+        startLevel: (out.vocab?.level ?? 0) as LevelIndex,
       };
       p.finished = true;
       host.onFinish(result);
