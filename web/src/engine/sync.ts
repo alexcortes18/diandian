@@ -1,0 +1,250 @@
+// Sync client: POST /api/sync (push pending local events, pull other devices' events) and
+// GET /api/status. Never throws; offline-safe; backs off on errors (CONTRACTS §2–§4).
+import { EngineDB, META, type StoredEvent } from './db';
+import { isValidEvent } from './srs';
+import type { AnswerEvent, StatusResponse, SyncRequest, SyncResponse, SyncResult } from './types';
+
+export const MAX_BATCH = 2000;
+export const BACKOFF_BASE_MS = 30_000;
+export const BACKOFF_MAX_MS = 30 * 60_000;
+export const NOT_CONFIGURED_WAIT_MS = 30 * 60_000;
+const MAX_ROUNDS = 200;
+
+export function isOnline(): boolean {
+  const nav = (globalThis as { navigator?: { onLine?: boolean } }).navigator;
+  return nav?.onLine !== false;
+}
+
+function joinUrl(base: string, path: string): string {
+  return `${base.replace(/\/+$/, '')}${path}`;
+}
+
+export interface SyncDeps {
+  db: EngineDB;
+  fetch: typeof fetch;
+  apiBase: string;
+  now(): number;
+  deviceId: string;
+  accessCode(): string | null;
+  /** Called with pulled events that were new to this device (already stored). */
+  receive(events: AnswerEvent[]): void;
+}
+
+type Failure = NonNullable<SyncResult['error']>;
+
+export class SyncClient {
+  private readonly d: SyncDeps;
+  private cursor: string | null = null;
+  private last: SyncResult | null = null;
+  private inFlight: Promise<SyncResult> | null = null;
+  private failures = 0;
+  private nextAllowed = 0;
+  /** Access code the server rejected (401): automatic syncs stop until the code changes. */
+  private rejectedCode: string | null = null;
+  private batch = MAX_BATCH;
+
+  constructor(deps: SyncDeps) {
+    this.d = deps;
+  }
+
+  async init(): Promise<void> {
+    try {
+      this.cursor = (await this.d.db.getMeta<string>(META.cursor)) ?? null;
+      this.last = (await this.d.db.getMeta<SyncResult>(META.lastSync)) ?? null;
+    } catch {
+      // keep defaults
+    }
+  }
+
+  lastSync(): SyncResult | null {
+    return this.last;
+  }
+
+  /** Earliest time an automatic sync may run (backoff). */
+  get retryAt(): number {
+    return this.nextAllowed;
+  }
+
+  resetBackoff(): void {
+    this.failures = 0;
+    this.nextAllowed = 0;
+    this.rejectedCode = null;
+  }
+
+  /** Automatic trigger: respects backoff and a rejected access code. Returns null when skipped. */
+  auto(): Promise<SyncResult | null> {
+    if (this.inFlight) return this.inFlight;
+    const code = this.d.accessCode();
+    if (!code || code === this.rejectedCode) return Promise.resolve(null);
+    if (this.d.now() < this.nextAllowed) return Promise.resolve(null);
+    if (!isOnline()) return Promise.resolve(null);
+    return this.sync();
+  }
+
+  /** Manual sync: runs now (coalesced with one already running). Never throws. */
+  sync(): Promise<SyncResult> {
+    if (!this.inFlight) {
+      this.inFlight = this.run()
+        .catch((): SyncResult => this.fail('server', 0, 0))
+        .finally(() => {
+          this.inFlight = null;
+        });
+    }
+    return this.inFlight;
+  }
+
+  private async run(): Promise<SyncResult> {
+    const code = this.d.accessCode();
+    if (!code) return this.fail('unauthorized', 0, 0, false);
+    if (!isOnline()) return this.fail('offline', 0, 0, false);
+
+    let pushed = 0;
+    let pulled = 0;
+    for (let round = 0; round < MAX_ROUNDS; round++) {
+      const pending = await this.d.db.events.where('pending').equals(1).limit(this.batch).toArray();
+      pending.sort((a, b) => a.ts - b.ts || (a.id < b.id ? -1 : 1));
+      const body: SyncRequest = {
+        deviceId: this.d.deviceId,
+        cursor: this.cursor,
+        events: pending.map(EngineDB.toEvent),
+      };
+      let res: Response;
+      try {
+        res = await this.d.fetch(joinUrl(this.d.apiBase, '/api/sync'), {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'X-Access-Code': code },
+          body: JSON.stringify(body),
+        });
+      } catch {
+        return this.fail('offline', pushed, pulled);
+      }
+      if (res.status === 401) {
+        this.rejectedCode = code;
+        return this.fail('unauthorized', pushed, pulled, false);
+      }
+      if (res.status === 413 && this.batch > 50) {
+        this.batch = Math.max(50, Math.floor(this.batch / 2));
+        continue;
+      }
+      if (res.status === 503) {
+        this.failures++;
+        this.nextAllowed = this.d.now() + NOT_CONFIGURED_WAIT_MS;
+        return this.fail('not-configured', pushed, pulled, false);
+      }
+      if (!res.ok) return this.fail('server', pushed, pulled);
+
+      let data: SyncResponse;
+      try {
+        data = (await res.json()) as SyncResponse;
+      } catch {
+        return this.fail('server', pushed, pulled);
+      }
+      if (!data || typeof data.cursor !== 'string' || !Array.isArray(data.events)) {
+        return this.fail('server', pushed, pulled);
+      }
+
+      // Acknowledge what we sent (the server stores append-only and dedupes by id).
+      if (pending.length) {
+        await this.d.db.events
+          .where('id')
+          .anyOf(pending.map((e) => e.id))
+          .modify({ pending: 0 });
+      }
+      // Store events that are new to this device.
+      const incoming = data.events.filter(isValidEvent);
+      let fresh: AnswerEvent[] = [];
+      if (incoming.length) {
+        const existing = await this.d.db.events.bulkGet(incoming.map((e) => e.id));
+        const seen = new Set<string>();
+        fresh = incoming.filter((e, i) => {
+          if (existing[i] || seen.has(e.id)) return false;
+          seen.add(e.id);
+          return true;
+        });
+        if (fresh.length) {
+          await this.d.db.events.bulkPut(fresh.map((e): StoredEvent => ({ ...stripExtra(e), pending: 0 })));
+        }
+      }
+      this.cursor = data.cursor;
+      await this.d.db.setMeta(META.cursor, this.cursor);
+      if (fresh.length) this.d.receive(fresh);
+      pushed += pending.length;
+      pulled += fresh.length;
+
+      if (!data.more && pending.length < this.batch) break;
+    }
+
+    this.failures = 0;
+    this.nextAllowed = 0;
+    this.last = { ok: true, pushed, pulled, at: this.d.now() };
+    await this.d.db.setMeta(META.lastSync, this.last).catch(() => undefined);
+    return this.last;
+  }
+
+  /** Records a failure; `backoff` = exponential backoff for automatic retries. */
+  private fail(error: Failure, pushed: number, pulled: number, backoff = true): SyncResult {
+    if (backoff) {
+      this.failures++;
+      const wait = Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * 2 ** (this.failures - 1));
+      this.nextAllowed = this.d.now() + wait;
+    }
+    const result: SyncResult = { ok: false, pushed, pulled, at: this.last?.at ?? null, error };
+    this.last = result;
+    void this.d.db.setMeta(META.lastSync, result).catch(() => undefined);
+    return result;
+  }
+}
+
+/** Keeps only AnswerEvent fields (drops anything a server might add). */
+function stripExtra(e: AnswerEvent): AnswerEvent {
+  const out: AnswerEvent = { id: e.id, deviceId: e.deviceId, ts: e.ts, cardId: e.cardId, kind: e.kind };
+  if (e.grade !== undefined) out.grade = e.grade;
+  if (e.ms !== undefined) out.ms = e.ms;
+  if (e.peeked !== undefined) out.peeked = e.peeked;
+  if (e.ex !== undefined) out.ex = e.ex;
+  if (e.data !== undefined) out.data = e.data;
+  return out;
+}
+
+export type StatusFetch =
+  | { ok: true; data: StatusResponse }
+  | { ok: false; error: 'offline' | 'unauthorized' | 'server' };
+
+/** GET /api/status with the access code. Never throws. */
+export async function fetchStatus(
+  fetchFn: typeof fetch,
+  apiBase: string,
+  code: string,
+  timeoutMs = 5_000,
+): Promise<StatusFetch> {
+  if (!isOnline()) return { ok: false, error: 'offline' };
+  try {
+    const res = await withTimeout(
+      fetchFn(joinUrl(apiBase, '/api/status'), { headers: { 'X-Access-Code': code } }),
+      timeoutMs,
+    );
+    if (res.status === 401) return { ok: false, error: 'unauthorized' };
+    if (!res.ok) return { ok: false, error: 'server' };
+    const data = (await res.json()) as StatusResponse;
+    if (!data || typeof data !== 'object' || !data.configured) return { ok: false, error: 'server' };
+    return { ok: true, data };
+  } catch {
+    return { ok: false, error: 'offline' };
+  }
+}
+
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error('timeout')), ms);
+    p.then(
+      (v) => {
+        clearTimeout(t);
+        resolve(v);
+      },
+      (e) => {
+        clearTimeout(t);
+        reject(e);
+      },
+    );
+  });
+}

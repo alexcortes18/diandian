@@ -1,0 +1,328 @@
+import 'fake-indexeddb/auto';
+import { afterEach, describe, expect, it } from 'vitest';
+import { EngineDB } from './db';
+import { createEngine, type EngineImplementation } from './index';
+import type { SrsState } from './srs';
+import { BACKOFF_BASE_MS } from './sync';
+import { ACCESS_CODE, clock, ev, FakeServer, local, router, uniqueDb } from './testutil';
+import type { Card, CardId, Outcome } from './types';
+
+const MIN = 60_000;
+const DAY = 86_400_000;
+const engines: EngineImplementation[] = [];
+afterEach(() => {
+  for (const e of engines.splice(0)) e.dispose();
+});
+
+async function device(server: FakeServer | null, c: ReturnType<typeof clock>, dbName = uniqueDb('dev'), autoSync = false) {
+  let online = true;
+  const net = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (!online && url.includes('/api/')) throw new TypeError('offline');
+    return router(server)(input, init);
+  }) as typeof fetch;
+  const engine = createEngine({ fetch: net, dbName, now: c.now, autoSync, random: () => 0.5 });
+  engines.push(engine);
+  await engine.init();
+  await engine.setSettings({ accessCode: ACCESS_CODE });
+  return {
+    engine,
+    dbName,
+    setOnline: (v: boolean) => {
+      online = v;
+    },
+  };
+}
+
+function cardsSnapshot(s: SrsState) {
+  return JSON.stringify(
+    [...s.cards.values()]
+      .map((c) => [c.id, c.fsrs.due.getTime(), c.fsrs.stability, c.fsrs.difficulty, c.fsrs.state, c.fsrs.reps, c.fsrs.lapses])
+      .sort(),
+  );
+}
+
+function answerFor(card: Card, i: number): Outcome {
+  switch (card.kind) {
+    case 'intro':
+      return { kind: 'intro', known: i % 3 === 0 };
+    case 'flip':
+      return { kind: 'flip', grade: ((i % 4) + 1) as 1 | 2 | 3 | 4, ms: 3000 };
+    case 'verify':
+      return { kind: 'verify', known: true };
+    case 'speak':
+      return { kind: 'speak', score: 80, tones: 1, ms: 3000 };
+    default:
+      return { kind: 'choice', correct: i % 5 !== 0, ms: 4000 };
+  }
+}
+
+describe('two devices', () => {
+  it('answering offline, interleaved, then syncing → identical card states', async () => {
+    const server = new FakeServer();
+    const c = clock(local(2026, 12, 18, 9));
+    const phone = await device(server, c);
+    const mac = await device(server, c);
+    phone.setOnline(false);
+    mac.setOnline(false);
+
+    // Interleaved offline answers on both devices over three days, sometimes the same words.
+    for (let day = 0; day < 3; day++) {
+      c.set(local(2026, 12, 18 + day, 9));
+      for (const d of [phone, mac]) {
+        const s = await d.engine.session(day === 0 ? 'new' : 'review');
+        for (let i = 0; i < 6; i++) {
+          const card = await s.next();
+          if (!card) break;
+          await s.answer(card, answerFor(card, i + day));
+          c.advance(37_000);
+        }
+        s.finish();
+        await d.engine.peek('w00003', 'reading');
+        c.advance(3 * MIN);
+      }
+    }
+    const r = await phone.engine.sync();
+    expect(r.error).toBe('offline');
+    expect(cardsSnapshot(phone.engine.internals.srs)).not.toBe(cardsSnapshot(mac.engine.internals.srs));
+
+    phone.setOnline(true);
+    mac.setOnline(true);
+    const p1 = await phone.engine.sync();
+    expect(p1).toMatchObject({ ok: true, pulled: 0 });
+    expect(p1.pushed).toBeGreaterThan(0);
+    const m1 = await mac.engine.sync();
+    expect(m1.ok).toBe(true);
+    expect(m1.pulled).toBe(p1.pushed);
+    const p2 = await phone.engine.sync();
+    expect(p2.pulled).toBe(m1.pushed);
+
+    expect(phone.engine.internals.srs.size).toBe(mac.engine.internals.srs.size);
+    expect(cardsSnapshot(phone.engine.internals.srs)).toBe(cardsSnapshot(mac.engine.internals.srs));
+    // Mac's events interleave with phone's (earlier timestamps) → a full replay happened
+    expect(phone.engine.internals.srs.fullReplays).toBeGreaterThan(1);
+
+    // Nothing left to push; syncing again changes nothing.
+    const p3 = await phone.engine.sync();
+    expect(p3).toMatchObject({ ok: true, pushed: 0, pulled: 0 });
+    expect(phone.engine.lastSync()).toMatchObject({ ok: true, at: c.now() });
+  });
+
+  it('duplicate deliveries are ignored', async () => {
+    const server = new FakeServer();
+    server.duplicate = true;
+    const c = clock(local(2026, 12, 18, 9));
+    const a = await device(server, c);
+    const b = await device(server, c);
+    const s = await a.engine.session('new');
+    for (let i = 0; i < 3; i++) await s.answer((await s.next())!, { kind: 'intro', known: false });
+    await a.engine.sync();
+    const r = await b.engine.sync();
+    expect(r.pulled).toBe(3);
+    expect(b.engine.internals.srs.size).toBe(3);
+    // the server re-sends from an old cursor: still no duplicates
+    const db = b.engine.internals.db!;
+    await db.setMeta('syncCursor', null);
+    const b2 = createEngine({ fetch: router(server), dbName: b.dbName, now: c.now, autoSync: false });
+    engines.push(b2);
+    b.engine.dispose();
+    await b2.init();
+    const r2 = await b2.sync();
+    expect(r2.pulled).toBe(0);
+    expect(b2.internals.srs.size).toBe(3);
+    expect(await b2.internals.db!.events.count()).toBe(3);
+  });
+
+  it('incremental apply when synced events are later than the latest applied one', async () => {
+    const server = new FakeServer();
+    const c = clock(local(2026, 12, 18, 9));
+    const a = await device(server, c);
+    const b = await device(server, c);
+    const s = await a.engine.session('new');
+    await s.answer((await s.next())!, { kind: 'intro', known: false });
+    await a.engine.sync();
+    const before = b.engine.internals.srs.fullReplays;
+    await b.engine.sync();
+    expect(b.engine.internals.srs.size).toBe(1);
+    expect(b.engine.internals.srs.fullReplays).toBe(before);
+  });
+});
+
+describe('sync client', () => {
+  it('pushes in batches of ≤ 2000 and pages pulls with `more`', async () => {
+    const server = new FakeServer();
+    server.pageSize = 700;
+    const c = clock(local(2026, 12, 18, 9));
+    const a = await device(server, c);
+    const db = a.engine.internals.db!;
+    const base = c.now() - 10 * DAY;
+    await db.events.bulkPut(
+      Array.from({ length: 4500 }, (_, i) => ({
+        ...ev({ id: `${(base + i).toString(36)}-a-${i}`, deviceId: 'a', ts: base + i * 1000, cardId: `w${String(i % 15 + 1).padStart(5, '0')}:recog` as CardId, kind: 'peek' }),
+        pending: 1 as const,
+      })),
+    );
+    const r = await a.engine.sync();
+    expect(r).toMatchObject({ ok: true, pushed: 4500 });
+    const sizes = server.calls.filter((x) => x.path === '/api/sync').map((x) => x.body!.events.length);
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(2000);
+    expect(sizes.slice(0, 3)).toEqual([2000, 2000, 500]);
+    expect(await db.events.where('pending').equals(1).count()).toBe(0);
+
+    const b = await device(server, c);
+    const rb = await b.engine.sync();
+    expect(rb.pulled).toBe(4500);
+    const pulls = server.calls.filter((x) => x.path === '/api/sync' && x.body!.deviceId === b.engine.internals.deviceId);
+    expect(pulls.length).toBe(Math.ceil(4500 / 700));
+  });
+
+  it('keeps the cursor in IndexedDB across restarts', async () => {
+    const server = new FakeServer();
+    const c = clock(local(2026, 12, 18, 9));
+    const a = await device(server, c);
+    const b = await device(server, c);
+    const s = await a.engine.session('new');
+    await s.answer((await s.next())!, { kind: 'intro', known: false });
+    await a.engine.sync();
+    await b.engine.sync();
+    const cursor = await b.engine.internals.db!.getMeta<string>('syncCursor');
+    expect(cursor).toBe('1');
+    b.engine.dispose();
+    const b2 = createEngine({ fetch: router(server), dbName: b.dbName, now: c.now, autoSync: false });
+    engines.push(b2);
+    await b2.init();
+    server.calls.length = 0;
+    await b2.sync();
+    expect(server.calls[0].body!.cursor).toBe('1');
+    expect(b2.internals.deviceId).toBe(b.engine.internals.deviceId);
+  });
+
+  it('backs off exponentially on server errors and never throws', async () => {
+    const server = new FakeServer();
+    const c = clock(local(2026, 12, 18, 9));
+    const a = await device(server, c);
+    const sc = a.engine.internals.sync!;
+    server.failNext = { status: 500, count: 3 };
+    const r1 = await a.engine.sync();
+    expect(r1).toMatchObject({ ok: false, error: 'server' });
+    expect(sc.retryAt).toBe(c.now() + BACKOFF_BASE_MS);
+    const calls = server.calls.length;
+    expect(await sc.auto()).toBeNull(); // within backoff → skipped
+    expect(server.calls.length).toBe(calls);
+    c.advance(BACKOFF_BASE_MS);
+    expect((await sc.auto())!.error).toBe('server');
+    expect(sc.retryAt).toBe(c.now() + 2 * BACKOFF_BASE_MS);
+    c.advance(2 * BACKOFF_BASE_MS);
+    await sc.auto();
+    expect(sc.retryAt).toBe(c.now() + 4 * BACKOFF_BASE_MS);
+    c.advance(4 * BACKOFF_BASE_MS);
+    const ok = await sc.auto();
+    expect(ok!.ok).toBe(true);
+    expect(sc.retryAt).toBe(0);
+
+    server.dropNext = 1;
+    const off = await a.engine.sync();
+    expect(off).toMatchObject({ ok: false, error: 'offline' });
+    expect(off.at).toBe(ok!.at); // keeps the last success time
+
+    server.failNext = { status: 503, count: 1 };
+    expect((await a.engine.sync()).error).toBe('not-configured');
+  });
+
+  it('401: reports unauthorized, stops automatic syncs until the code changes', async () => {
+    const server = new FakeServer();
+    const c = clock(local(2026, 12, 18, 9));
+    const a = await device(server, c);
+    await a.engine.setSettings({ accessCode: 'wrong' });
+    const r = await a.engine.sync();
+    expect(r).toMatchObject({ ok: false, error: 'unauthorized' });
+    const n = server.calls.length;
+    c.advance(DAY);
+    expect(await a.engine.internals.sync!.auto()).toBeNull();
+    expect(server.calls.length).toBe(n);
+    await a.engine.setSettings({ accessCode: ACCESS_CODE });
+    expect((await a.engine.internals.sync!.auto())!.ok).toBe(true);
+
+    await a.engine.setSettings({ accessCode: null });
+    expect((await a.engine.sync()).error).toBe('unauthorized');
+  });
+
+  it('never throws, even without a server or with garbage responses', async () => {
+    const c = clock(local(2026, 12, 18, 9));
+    const a = await device(null, c);
+    expect((await a.engine.sync()).error).toBe('offline');
+    const garbage = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes('/api/')) return new Response('<html>', { status: 200 });
+      return router(null)(input, init);
+    }) as typeof fetch;
+    const e = createEngine({ fetch: garbage, dbName: uniqueDb('g'), now: c.now, autoSync: false });
+    engines.push(e);
+    await e.init();
+    await e.setSettings({ accessCode: 'x' });
+    expect((await e.sync()).error).toBe('server');
+    const plan = await e.today(); // status fetch fails quietly
+    expect(plan.steps[2].available).toBe(false);
+  });
+
+  it('auto-syncs after 20 unsynced events and after a session', async () => {
+    const server = new FakeServer();
+    const c = clock(local(2026, 12, 18, 9));
+    const a = await device(server, c, uniqueDb('auto'), true);
+    await new Promise((r) => setTimeout(r, 10)); // the start-up sync
+    const syncCalls = () => server.calls.filter((x) => x.path === '/api/sync').length;
+    const startCalls = syncCalls();
+    expect(startCalls).toBeGreaterThanOrEqual(1);
+    await a.engine.setSettings({ newPerDay: 50 });
+    const s = await a.engine.session('new');
+    for (let i = 0; i < 19; i++) {
+      const card = await s.next();
+      if (!card) break;
+      await s.answer(card, { kind: 'intro', known: true });
+      c.advance(1000);
+    }
+    // fixture has only 15 words; add peeks to reach 20
+    for (let i = 0; i < 5; i++) {
+      await a.engine.peek(`w0000${i + 1}`, 'x');
+    }
+    await new Promise((r) => setTimeout(r, 10));
+    expect(syncCalls()).toBeGreaterThan(startCalls);
+    const afterBatch = syncCalls();
+    s.finish();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(syncCalls()).toBeGreaterThan(afterBatch);
+  });
+});
+
+describe('engine init', () => {
+  it('replays a stored log of 100k events', async () => {
+    const name = uniqueDb('big');
+    const db = new EngineDB(name);
+    const base = local(2026, 1, 1, 9);
+    const rows = Array.from({ length: 100_000 }, (_, i) => ({
+      id: `${(base + i * 300_000).toString(36)}-d-${i}`,
+      deviceId: 'd',
+      ts: base + i * 300_000,
+      cardId: `w${String((i % 15) + 1).padStart(5, '0')}:${(['recog', 'listen', 'cloze'] as const)[i % 3]}` as CardId,
+      kind: 'review' as const,
+      grade: ((i % 4) + 1) as 1 | 2 | 3 | 4,
+      ex: 'flip' as const,
+      ms: 4000,
+      pending: 0 as const,
+    }));
+    await db.events.bulkPut(rows);
+    db.close();
+    const c = clock(local(2026, 12, 18, 9));
+    const e = createEngine({ fetch: router(null), dbName: name, now: c.now, autoSync: false });
+    engines.push(e);
+    const t0 = performance.now();
+    await e.init();
+    const total = performance.now() - t0;
+    const t1 = performance.now();
+    e.internals.srs.load([...e.internals.srs.allEvents()]);
+    const replay = performance.now() - t1;
+    console.info(`[perf] init with 100k stored events: ${total.toFixed(0)} ms (replay alone ${replay.toFixed(0)} ms)`);
+    expect(e.internals.srs.size).toBe(100_000);
+    expect(replay).toBeLessThan(1500);
+    expect(total).toBeLessThan(3000); // includes reading 100k rows from (fake) IndexedDB
+  }, 60_000);
+});

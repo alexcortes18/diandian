@@ -1,0 +1,220 @@
+// Content pack: load from /content/, keep the last good pack in IndexedDB, index it for lookups.
+import type { EngineDB, PackRow } from './db';
+import type { CharInfo, LevelIndex, Manifest, Sentence, Word } from './types';
+
+export interface PackData {
+  manifest: Manifest;
+  words: Word[];
+  sentences: Sentence[];
+  chars: CharInfo[];
+}
+
+const HAN = /\p{Script=Han}/u;
+
+/** "xiǎohái" → "xiaohai"; "nǚ" / "nv" → "nu". Lowercase, no tone marks, no spaces/apostrophes/digits. */
+export function tonelessPinyin(s: string): string {
+  return s
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .replace(/v/g, 'u')
+    .replace(/[\s'’·\-0-9]/g, '');
+}
+
+/** A loaded pack with indices. Every lookup is synchronous. */
+export class ContentPack {
+  readonly manifest: Manifest;
+  readonly wordList: Word[];
+  private readonly byId = new Map<string, Word>();
+  private readonly sentById = new Map<string, Sentence>();
+  private readonly byLevel: Word[][] = [[], [], [], [], [], [], []];
+  /** hanzi or form → words with that spelling. */
+  private readonly byForm = new Map<string, Word[]>();
+  private readonly pinyinKey = new Map<string, string>();
+  private readonly meaningKey = new Map<string, string[]>();
+  /** Word ids in frontier order: level, then topic (in order of first appearance), then list order. */
+  readonly frontierOrder: string[];
+  /** Position of each word in the list (for stable ordering). */
+  readonly listIndex = new Map<string, number>();
+
+  constructor(data: PackData) {
+    this.manifest = data.manifest;
+    this.wordList = data.words;
+    data.words.forEach((w, i) => {
+      this.byId.set(w.id, w);
+      this.listIndex.set(w.id, i);
+      const lv = w.level >= 0 && w.level <= 6 ? w.level : 6;
+      this.byLevel[lv].push(w);
+      for (const f of new Set([w.hanzi, ...(w.forms ?? [])])) {
+        const arr = this.byForm.get(f);
+        if (arr) arr.push(w);
+        else this.byForm.set(f, [w]);
+      }
+      this.pinyinKey.set(w.id, tonelessPinyin(w.pinyin ?? ''));
+      this.meaningKey.set(w.id, (w.meanings ?? []).map((m) => m.toLowerCase()));
+    });
+    for (const s of data.sentences) this.sentById.set(s.id, s);
+
+    const topicRank = new Map<string, number>();
+    for (const w of data.words) if (w.topic && !topicRank.has(w.topic)) topicRank.set(w.topic, topicRank.size);
+    this.frontierOrder = data.words
+      .filter((w) => (w.meanings?.length ?? 0) > 0)
+      .map((w) => w.id)
+      .sort((a, b) => {
+        const wa = this.byId.get(a)!;
+        const wb = this.byId.get(b)!;
+        if (wa.level !== wb.level) return wa.level - wb.level;
+        const ta = wa.topic ? topicRank.get(wa.topic)! : Number.MAX_SAFE_INTEGER;
+        const tb = wb.topic ? topicRank.get(wb.topic)! : Number.MAX_SAFE_INTEGER;
+        if (ta !== tb) return ta - tb;
+        return this.listIndex.get(a)! - this.listIndex.get(b)!;
+      });
+  }
+
+  word(id: string): Word | undefined {
+    return this.byId.get(id);
+  }
+  sentence(id: string): Sentence | undefined {
+    return this.sentById.get(id);
+  }
+  words(level: LevelIndex): Word[] {
+    return this.byLevel[level] ?? [];
+  }
+  wordsByForm(form: string): Word[] {
+    return this.byForm.get(form) ?? [];
+  }
+  allSentences(): IterableIterator<Sentence> {
+    return this.sentById.values();
+  }
+  /** The word's sentences that exist in the pack, deduplicated, best first. */
+  sentencesOf(w: Word): Sentence[] {
+    const out: Sentence[] = [];
+    const seen = new Set<string>();
+    for (const id of w.sentences ?? []) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const s = this.sentById.get(id);
+      if (s) out.push(s);
+    }
+    return out;
+  }
+
+  audioUrl(item: Word | Sentence): string | null {
+    if (!item.audio) return null;
+    const kind = 'tokens' in item ? 's' : 'w';
+    return `${this.manifest.audioBase}${kind}/${item.id}.m4a`;
+  }
+
+  /** Search by hanzi, toneless pinyin, or English. Best matches first, at most `limit`. */
+  search(q: string, limit = 50): Word[] {
+    const query = q.trim();
+    if (!query) return [];
+    const scored: { w: Word; tier: number }[] = [];
+    if (HAN.test(query)) {
+      for (const w of this.wordList) {
+        const spellings = [w.hanzi, ...(w.forms ?? [])];
+        let tier = -1;
+        if (spellings.includes(query)) tier = 0;
+        else if (spellings.some((s) => s.startsWith(query))) tier = 1;
+        else if (spellings.some((s) => s.includes(query))) tier = 2;
+        else if (query.includes(w.hanzi)) tier = 3; // words inside a typed phrase
+        if (tier >= 0) scored.push({ w, tier });
+      }
+    } else {
+      const lower = query.toLowerCase();
+      const py = tonelessPinyin(query);
+      const wordRe = new RegExp(`(^|[^a-z])${escapeRe(lower)}($|[^a-z])`);
+      for (const w of this.wordList) {
+        let tier = -1;
+        const key = this.pinyinKey.get(w.id)!;
+        if (py && key === py) tier = 0;
+        const meanings = this.meaningKey.get(w.id)!;
+        if (tier < 0 && meanings.some((m) => m === lower || m === `to ${lower}`)) tier = 1;
+        if (tier < 0 && py && py.length >= 2 && key.startsWith(py)) tier = 2;
+        if (tier < 0 && meanings.some((m) => wordRe.test(m))) tier = 3;
+        if (tier < 0 && lower.length >= 3 && meanings.some((m) => m.includes(lower))) tier = 4;
+        if (tier >= 0) scored.push({ w, tier });
+      }
+    }
+    scored.sort(
+      (a, b) =>
+        a.tier - b.tier || a.w.level - b.w.level || this.listIndex.get(a.w.id)! - this.listIndex.get(b.w.id)!,
+    );
+    return scored.slice(0, limit).map((s) => s.w);
+  }
+}
+
+function escapeRe(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export interface LoadResult {
+  pack: ContentPack;
+  /** Where the pack came from. */
+  source: 'network' | 'cache';
+  /** True when the network had a newer version we could not download. */
+  stale: boolean;
+}
+
+/**
+ * Loads the pack: fetch the manifest fresh; reuse the cached pack when the version is unchanged;
+ * otherwise download the files and cache them. Offline or on any failure → the last good cached pack.
+ * Throws only when there is no pack at all.
+ */
+export async function loadContent(db: EngineDB, fetchFn: typeof fetch, base: string): Promise<LoadResult> {
+  const cached = await db.pack.get('current').catch(() => undefined);
+  const root = base.endsWith('/') ? base : `${base}/`;
+
+  let manifest: Manifest | null = null;
+  try {
+    const res = await fetchFn(`${root}manifest.json`, { cache: 'no-store' });
+    if (res.ok) manifest = validManifest(await res.json());
+  } catch {
+    manifest = null;
+  }
+
+  if (manifest && cached && cached.manifest.version === manifest.version) {
+    return { pack: new ContentPack(cached), source: 'cache', stale: false };
+  }
+
+  if (manifest) {
+    try {
+      const [words, sentences, chars] = await Promise.all([
+        getJson<Word[]>(fetchFn, root + manifest.files.words),
+        getJson<Sentence[]>(fetchFn, root + manifest.files.sentences),
+        getJson<CharInfo[]>(fetchFn, root + manifest.files.chars).catch(() => [] as CharInfo[]),
+      ]);
+      if (!Array.isArray(words) || !Array.isArray(sentences)) throw new Error('bad pack');
+      const row: PackRow = { key: 'current', manifest, words, sentences, chars, savedAt: Date.now() };
+      await db.pack.put(row).catch(() => undefined);
+      return { pack: new ContentPack(row), source: 'network', stale: false };
+    } catch {
+      // fall through to the cached pack
+    }
+  }
+
+  if (cached) return { pack: new ContentPack(cached), source: 'cache', stale: manifest !== null };
+  throw new Error('Content pack unavailable: offline and nothing cached yet');
+}
+
+async function getJson<T>(fetchFn: typeof fetch, url: string): Promise<T> {
+  const res = await fetchFn(url);
+  if (!res.ok) throw new Error(`${res.status} ${url}`);
+  return (await res.json()) as T;
+}
+
+function validManifest(m: unknown): Manifest | null {
+  const x = m as Manifest | null;
+  if (!x || typeof x.version !== 'string' || !x.files || typeof x.files.words !== 'string') return null;
+  return x;
+}
+
+/** A placeholder manifest for reads before init(). */
+export const EMPTY_MANIFEST: Manifest = {
+  version: '',
+  built: '',
+  levels: [],
+  counts: { words: 0, sentences: 0, chars: 0, audio: 0 },
+  files: { words: '', sentences: '', chars: '' },
+  audioBase: '/content/audio/',
+};

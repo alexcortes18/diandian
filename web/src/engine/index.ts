@@ -1,0 +1,606 @@
+// createEngine(): the single object screens talk to (types.ts `Engine`).
+import { ContentPack, EMPTY_MANIFEST, loadContent } from './content';
+import { EngineDB, META } from './db';
+import { displaySupport, peeksInWindow, supportFor as tableSupport } from './ruby';
+import { buildPlan, createSession, forecast, LEARN_AHEAD_MS, type Core } from './session';
+import {
+  capForPeek,
+  CARD_TYPES,
+  formatInterval,
+  outcomeGrade,
+  SrsState,
+  stateName,
+} from './srs';
+import { studyDay, weekDays } from './day';
+import { fetchStatus, isOnline, SyncClient } from './sync';
+import {
+  LEVEL_NAMES,
+  type AnswerEvent,
+  type Card,
+  type CardId,
+  type Engine,
+  type GradeResult,
+  type LevelIndex,
+  type LevelProgress,
+  type Manifest,
+  type Outcome,
+  type Progress,
+  type Sentence,
+  type Session,
+  type SessionMode,
+  type SessionSummary,
+  type Settings,
+  type StatusResponse,
+  type Support,
+  type SyncResult,
+  type TodayPlan,
+  type Word,
+  type WordState,
+} from './types';
+import { State } from 'ts-fsrs';
+
+export interface EngineOptions {
+  /** Where the content pack is served. Default "/content/". */
+  contentBase?: string;
+  /** Prefix for /api/*. Default "" (same origin). */
+  apiBase?: string;
+  fetch?: typeof fetch;
+  /** IndexedDB name. Default "diandian". */
+  dbName?: string;
+  now?: () => number;
+  /** Randomness for option shuffling and distractor choice. Default Math.random. */
+  random?: () => number;
+  /** Sync automatically (start, background, after sessions, every 5 min, after 20 events). Default: in browsers. */
+  autoSync?: boolean;
+}
+
+export const DEFAULT_SETTINGS: Settings = {
+  readingMode: 'auto',
+  script: 'pinyin',
+  newPerDay: 20,
+  dailyMinutes: 60,
+  writing: false,
+  aiEnabled: true,
+  audioRate: 1,
+  accessCode: null,
+  onboarded: false,
+};
+
+export const AUTO_SYNC_EVERY_MS = 5 * 60_000;
+export const AUTO_SYNC_AFTER_EVENTS = 20;
+export const STATUS_TTL_MS = 5 * 60_000;
+export const PEEK_DEDUPE_MS = 30_000;
+
+export type EngineImplementation = Engine & {
+  /** Stops timers and listeners, closes IndexedDB. */
+  dispose(): void;
+  /** Diagnostics for tests. */
+  readonly internals: { srs: SrsState; sync: SyncClient | null; db: EngineDB | null; deviceId: string };
+};
+
+export function createEngine(opts: EngineOptions = {}): EngineImplementation {
+  return new EngineImpl(opts);
+}
+
+interface StatusCache {
+  code: string;
+  data: StatusResponse | null;
+  at: number;
+}
+
+class EngineImpl implements Engine {
+  private readonly opts: Required<Omit<EngineOptions, 'autoSync'>> & { autoSync: boolean };
+  private db: EngineDB | null = null;
+  private pack: ContentPack | null = null;
+  private readonly srs = new SrsState();
+  private syncClient: SyncClient | null = null;
+  private settingsVal: Settings = { ...DEFAULT_SETTINGS };
+  private deviceId = '';
+  private counter = 0;
+  private pendingCount = 0;
+  private statusCache: StatusCache | null = null;
+  private statusRefresh: Promise<void> | null = null;
+  private initPromise: Promise<void> | null = null;
+  private readonly listeners = new Set<() => void>();
+  private readonly cleanups: (() => void)[] = [];
+  private disposed = false;
+  private readonly core: Core;
+
+  constructor(o: EngineOptions) {
+    const f = o.fetch ?? ((...args: Parameters<typeof fetch>) => globalThis.fetch(...args));
+    this.opts = {
+      contentBase: o.contentBase ?? '/content/',
+      apiBase: o.apiBase ?? '',
+      fetch: f as typeof fetch,
+      dbName: o.dbName ?? 'diandian',
+      now: o.now ?? Date.now,
+      random: o.random ?? Math.random,
+      autoSync: o.autoSync ?? (typeof window !== 'undefined' && typeof document !== 'undefined'),
+    };
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
+    const self = this;
+    this.core = {
+      get srs() {
+        return self.srs;
+      },
+      get pack() {
+        return self.requirePack();
+      },
+      now: () => this.opts.now(),
+      random: () => this.opts.random(),
+      settings: () => this.settingsVal,
+      status: () => this.statusCache?.data ?? null,
+      answer: (card, outcome, ms) => this.answerCard(card, outcome, ms),
+      sessionFinished: (s) => this.onSessionFinished(s),
+    };
+  }
+
+  get internals() {
+    return { srs: this.srs, sync: this.syncClient, db: this.db, deviceId: this.deviceId };
+  }
+
+  /* ───────────── init ───────────── */
+
+  init(): Promise<void> {
+    if (!this.initPromise) {
+      this.initPromise = this.doInit().catch((e) => {
+        this.initPromise = null;
+        throw e;
+      });
+    }
+    return this.initPromise;
+  }
+
+  private async doInit(): Promise<void> {
+    const db = new EngineDB(this.opts.dbName);
+    await db.open();
+    this.db = db;
+
+    let deviceId = await db.getMeta<string>(META.deviceId);
+    if (!deviceId) {
+      deviceId = randomId();
+      await db.setMeta(META.deviceId, deviceId);
+    }
+    this.deviceId = deviceId;
+    this.counter = (await db.getMeta<number>(META.counter)) ?? 0;
+    const stored = await db.getMeta<Partial<Settings>>(META.settings);
+    this.settingsVal = sanitizeSettings({ ...DEFAULT_SETTINGS, ...(stored ?? {}) });
+    const status = await db.getMeta<StatusCache>(META.status);
+    if (status && status.code === this.settingsVal.accessCode) this.statusCache = status;
+
+    this.pack = (await loadContent(db, this.opts.fetch, this.opts.contentBase)).pack;
+
+    const rows = await db.events.toArray();
+    this.pendingCount = 0;
+    const events = rows.map((r) => {
+      if (r.pending) this.pendingCount++;
+      return EngineDB.toEvent(r);
+    });
+    this.srs.load(events);
+    // Never reuse a counter value, even if the stored counter lagged behind.
+    for (const e of events) {
+      if (e.deviceId !== deviceId) continue;
+      const n = Number(e.id.slice(e.id.lastIndexOf('-') + 1));
+      if (Number.isFinite(n) && n > this.counter) this.counter = n;
+    }
+
+    this.syncClient = new SyncClient({
+      db,
+      fetch: this.opts.fetch,
+      apiBase: this.opts.apiBase,
+      now: () => this.opts.now(),
+      deviceId,
+      accessCode: () => this.settingsVal.accessCode,
+      receive: (evts) => {
+        this.srs.add(evts);
+        this.emit();
+      },
+    });
+    await this.syncClient.init();
+
+    this.emit();
+    if (this.opts.autoSync) this.startAutoSync();
+  }
+
+  private requirePack(): ContentPack {
+    if (!this.pack) throw new Error('engine.init() has not finished');
+    return this.pack;
+  }
+
+  get manifest(): Manifest {
+    return this.pack?.manifest ?? EMPTY_MANIFEST;
+  }
+
+  /* ───────────── content ───────────── */
+
+  word(id: string): Word | undefined {
+    return this.pack?.word(id);
+  }
+  sentence(id: string): Sentence | undefined {
+    return this.pack?.sentence(id);
+  }
+  words(level: LevelIndex): Word[] {
+    return this.pack?.words(level) ?? [];
+  }
+  search(q: string): Word[] {
+    return this.pack?.search(q, 50) ?? [];
+  }
+  audioUrl(item: Word | Sentence): string | null {
+    if (!item.audio) return null;
+    return this.pack ? this.pack.audioUrl(item) : null;
+  }
+
+  /* ───────────── plan and sessions ───────────── */
+
+  async today(): Promise<TodayPlan> {
+    await this.init();
+    await this.ensureStatus();
+    return buildPlan(this.core);
+  }
+
+  async session(mode: SessionMode): Promise<Session> {
+    await this.init();
+    if (mode === 'speaking' || mode === 'mixed') await this.ensureStatus();
+    return createSession(this.core, mode);
+  }
+
+  /* ───────────── support ───────────── */
+
+  supportFor(wordId: string): Support {
+    return displaySupport(this.settingsVal.readingMode, tableSupport(this.srs, wordId, this.opts.now()));
+  }
+
+  async peek(wordId: string, context: string): Promise<void> {
+    await this.init();
+    const now = this.opts.now();
+    const rec = this.srs.wordsRec.get(wordId);
+    const lastPeek = rec?.peeks[rec.peeks.length - 1];
+    // Repeated taps in one reading count once (unless the word was reviewed in between).
+    if (rec?.peekedSinceReview && lastPeek !== undefined && now - lastPeek >= 0 && now - lastPeek < PEEK_DEDUPE_MS) return;
+    await this.append({
+      id: this.nextId(now),
+      deviceId: this.deviceId,
+      ts: now,
+      cardId: `${wordId}:recog`,
+      kind: 'peek',
+      data: { context: String(context ?? '').slice(0, 120) },
+    });
+  }
+
+  wordState(wordId: string): WordState {
+    const now = this.opts.now();
+    const m = this.srs.byWord.get(wordId);
+    const cards: WordState['cards'] = [];
+    if (m)
+      for (const t of CARD_TYPES) {
+        const c = m.get(t);
+        if (!c) continue;
+        cards.push({
+          type: t,
+          state: stateName(c.fsrs),
+          due: c.fsrs.due.getTime(),
+          stability: c.fsrs.stability,
+          suspended: c.suspended,
+        });
+      }
+    return {
+      wordId,
+      support: tableSupport(this.srs, wordId, now),
+      cards,
+      peeks7d: peeksInWindow(this.srs.wordsRec.get(wordId)?.peeks ?? [], now),
+    };
+  }
+
+  /* ───────────── answers ───────────── */
+
+  private nextId(ts: number): string {
+    this.counter++;
+    return `${ts.toString(36)}-${this.deviceId}-${this.counter}`;
+  }
+
+  /** Persists a local event, applies it, notifies. Keeps working (in memory) if storage fails. */
+  private async append(e: AnswerEvent): Promise<void> {
+    const db = this.db;
+    if (db) {
+      try {
+        await db.transaction('rw', db.events, db.meta, async () => {
+          await db.events.put({ ...e, pending: 1 });
+          await db.meta.put({ key: META.counter, value: this.counter });
+        });
+      } catch (err) {
+        console.warn('[engine] could not store event', err);
+      }
+    }
+    this.srs.add([e]);
+    this.pendingCount++;
+    this.emit();
+    if (this.opts.autoSync && this.pendingCount >= AUTO_SYNC_AFTER_EVENTS) void this.autoSync();
+  }
+
+  private async answerCard(card: Card, outcome: Outcome, measuredMs: number | undefined): Promise<GradeResult> {
+    const now = this.opts.now();
+    const wordId = card.word.id;
+    const peeked = !!this.srs.wordsRec.get(wordId)?.peekedSinceReview;
+    const { grade, capped } = capForPeek(outcomeGrade(card, outcome), peeked);
+    const before = tableSupport(this.srs, wordId, now);
+    const ms = 'ms' in outcome && typeof outcome.ms === 'number' ? outcome.ms : measuredMs;
+
+    const e: AnswerEvent = {
+      id: this.nextId(now),
+      deviceId: this.deviceId,
+      ts: now,
+      cardId: card.cardId as CardId,
+      kind: card.kind === 'verify' ? 'verify' : 'review',
+      grade,
+      ex: card.kind,
+    };
+    if (ms !== undefined && Number.isFinite(ms)) e.ms = Math.max(0, Math.round(ms));
+    if (peeked) e.peeked = true;
+    const data = outcomeData(outcome);
+    // "I know it" after a peek is graded Hard, so it counts as a normal (learned) intro.
+    if (data && card.kind === 'intro' && capped) data.known = false;
+    if (data) e.data = data;
+    await this.append(e);
+
+    const type = card.cardId.slice(card.cardId.lastIndexOf(':') + 1);
+    const rec = this.srs.card(wordId, type as never);
+    const due = rec ? rec.fsrs.due.getTime() : now;
+    const learning = !!rec && (rec.fsrs.state === State.Learning || rec.fsrs.state === State.Relearning);
+    const after = tableSupport(this.srs, wordId, now);
+    return {
+      grade,
+      capped,
+      due,
+      interval: formatInterval(due - now),
+      faded: before !== 'none' && after === 'none',
+      again: learning && due - now <= LEARN_AHEAD_MS,
+    };
+  }
+
+  /* ───────────── progress ───────────── */
+
+  async progress(): Promise<Progress> {
+    await this.init();
+    const pack = this.requirePack();
+    const now = this.opts.now();
+    const levels: LevelProgress[] = [];
+    for (let i = 0 as LevelIndex; i <= 6; i = (i + 1) as LevelIndex) {
+      const list = pack.words(i);
+      let known = 0;
+      let learning = 0;
+      for (const w of list) {
+        const m = this.srs.byWord.get(w.id);
+        if (!m) continue;
+        const r = m.get('recog');
+        if (r && r.fsrs.state === State.Review) known++;
+        else
+          for (const c of m.values())
+            if (c.fsrs.state === State.Learning || c.fsrs.state === State.Relearning) {
+              learning++;
+              break;
+            }
+      }
+      levels.push({ index: i, name: LEVEL_NAMES[i], known, learning, total: list.length });
+      if (i === 6) break;
+    }
+    let faded = 0;
+    for (const wordId of this.srs.byWord.keys()) if (tableSupport(this.srs, wordId, now) === 'none') faded++;
+    const stat = this.srs.days.get(studyDay(now));
+    return {
+      levels,
+      faded,
+      reviewsToday: stat?.answers ?? 0,
+      minutesToday: Math.round((stat?.ms ?? 0) / 60_000),
+      week: weekDays(now).map((d) => (this.srs.days.get(d)?.answers ?? 0) > 0),
+      forecast: forecast(this.core, now, 7),
+      skills: {},
+    };
+  }
+
+  /* ───────────── settings ───────────── */
+
+  settings(): Settings {
+    return this.settingsVal;
+  }
+
+  async setSettings(patch: Partial<Settings>): Promise<void> {
+    const prevCode = this.settingsVal.accessCode;
+    this.settingsVal = sanitizeSettings({ ...this.settingsVal, ...patch });
+    try {
+      await this.db?.setMeta(META.settings, this.settingsVal);
+    } catch (err) {
+      console.warn('[engine] could not store settings', err);
+    }
+    if (this.settingsVal.accessCode !== prevCode) {
+      this.statusCache = null;
+      this.syncClient?.resetBackoff();
+      if (this.settingsVal.accessCode) {
+        void this.refreshStatus();
+        if (this.opts.autoSync) void this.autoSync();
+      }
+    }
+    this.emit();
+  }
+
+  /* ───────────── status (/api/status) ───────────── */
+
+  /** Makes sure a status is known: waits (briefly) only when nothing is cached for this code. */
+  private async ensureStatus(): Promise<void> {
+    const code = this.settingsVal.accessCode;
+    if (!code) return;
+    const c = this.statusCache;
+    if (c && c.code === code) {
+      if (this.opts.now() - c.at > STATUS_TTL_MS) void this.refreshStatus();
+      return;
+    }
+    await this.refreshStatus();
+  }
+
+  private refreshStatus(): Promise<void> {
+    if (!this.statusRefresh) {
+      this.statusRefresh = this.doRefreshStatus().finally(() => {
+        this.statusRefresh = null;
+      });
+    }
+    return this.statusRefresh;
+  }
+
+  private async doRefreshStatus(): Promise<void> {
+    const code = this.settingsVal.accessCode;
+    if (!code) return;
+    const r = await fetchStatus(this.opts.fetch, this.opts.apiBase, code, 3_000);
+    if (code !== this.settingsVal.accessCode) return;
+    if (!r.ok && r.error !== 'unauthorized') return; // offline/server: keep what we had
+    const next: StatusCache = { code, data: r.ok ? r.data : null, at: this.opts.now() };
+    const changed = JSON.stringify(next.data) !== JSON.stringify(this.statusCache?.data ?? null);
+    this.statusCache = next;
+    await this.db?.setMeta(META.status, next).catch(() => undefined);
+    if (changed) this.emit();
+  }
+
+  /* ───────────── sync ───────────── */
+
+  async sync(): Promise<SyncResult> {
+    try {
+      await this.init();
+    } catch {
+      return { ok: false, pushed: 0, pulled: 0, at: null, error: 'offline' };
+    }
+    const r = await this.syncClient!.sync();
+    this.afterSync(r);
+    return r;
+  }
+
+  lastSync(): SyncResult | null {
+    return this.syncClient?.lastSync() ?? null;
+  }
+
+  private async autoSync(): Promise<void> {
+    if (!this.syncClient || this.disposed) return;
+    const r = await this.syncClient.auto();
+    if (r) this.afterSync(r);
+  }
+
+  private afterSync(r: SyncResult): void {
+    if (r.ok && this.db) {
+      void this.db.events
+        .where('pending')
+        .equals(1)
+        .count()
+        .then((n) => {
+          this.pendingCount = n;
+        })
+        .catch(() => undefined);
+    }
+    this.emit();
+  }
+
+  private onSessionFinished(_s: SessionSummary): void {
+    if (this.opts.autoSync) void this.autoSync();
+  }
+
+  private startAutoSync(): void {
+    void this.autoSync();
+    const g = globalThis as unknown as {
+      document?: Document;
+      window?: Window;
+      setInterval: typeof setInterval;
+      clearInterval: typeof clearInterval;
+    };
+    if (g.window && typeof g.window.addEventListener === 'function') {
+      const onOnline = () => {
+        this.syncClient?.resetBackoff();
+        void this.autoSync();
+      };
+      g.window.addEventListener('online', onOnline);
+      this.cleanups.push(() => g.window!.removeEventListener('online', onOnline));
+      const onHide = () => void this.autoSync();
+      g.window.addEventListener('pagehide', onHide);
+      this.cleanups.push(() => g.window!.removeEventListener('pagehide', onHide));
+    }
+    if (g.document && typeof g.document.addEventListener === 'function') {
+      const onVis = () => {
+        if (g.document!.visibilityState === 'hidden') void this.autoSync();
+      };
+      g.document.addEventListener('visibilitychange', onVis);
+      this.cleanups.push(() => g.document!.removeEventListener('visibilitychange', onVis));
+    }
+    if (g.window) {
+      const t = setInterval(() => {
+        const visible = !g.document || g.document.visibilityState !== 'hidden';
+        if (visible && isOnline()) void this.autoSync();
+      }, AUTO_SYNC_EVERY_MS);
+      this.cleanups.push(() => clearInterval(t));
+    }
+  }
+
+  /* ───────────── subscribe ───────────── */
+
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private emit(): void {
+    for (const l of [...this.listeners]) {
+      try {
+        l();
+      } catch (err) {
+        console.error('[engine] listener failed', err);
+      }
+    }
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    for (const c of this.cleanups.splice(0)) c();
+    this.listeners.clear();
+    this.db?.close();
+  }
+}
+
+function outcomeData(o: Outcome): Record<string, unknown> | undefined {
+  switch (o.kind) {
+    case 'intro':
+      return { known: o.known };
+    case 'verify':
+      return { known: o.known };
+    case 'speak':
+      return { score: o.score, tones: o.tones };
+    case 'choice': {
+      const d: Record<string, unknown> = { correct: o.correct };
+      if (o.hint) d.hint = true;
+      if (o.replays !== undefined) d.replays = o.replays;
+      if (o.slow) d.slow = true;
+      return d;
+    }
+    case 'flip':
+      return undefined;
+  }
+}
+
+function sanitizeSettings(s: Settings): Settings {
+  const out = { ...s };
+  if (!['auto', 'pinyin', 'hanzi'].includes(out.readingMode)) out.readingMode = 'auto';
+  if (out.script !== 'pinyin' && out.script !== 'zhuyin') out.script = 'pinyin';
+  out.newPerDay = Number.isFinite(out.newPerDay) ? Math.max(0, Math.min(200, Math.round(out.newPerDay))) : 20;
+  out.dailyMinutes = Number.isFinite(out.dailyMinutes) ? Math.max(5, Math.min(240, Math.round(out.dailyMinutes))) : 60;
+  if (out.audioRate !== 1 && out.audioRate !== 0.8) out.audioRate = 1;
+  out.writing = !!out.writing;
+  out.aiEnabled = out.aiEnabled !== false;
+  out.onboarded = !!out.onboarded;
+  out.accessCode = typeof out.accessCode === 'string' && out.accessCode.trim() ? out.accessCode.trim() : null;
+  return out;
+}
+
+function randomId(): string {
+  const bytes = new Uint8Array(8);
+  const c = (globalThis as { crypto?: Crypto }).crypto;
+  if (c?.getRandomValues) c.getRandomValues(bytes);
+  else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  return Array.from(bytes, (b) => (b % 36).toString(36)).join('');
+}
+
+export type { Engine } from './types';
