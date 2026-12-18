@@ -247,7 +247,8 @@ export type Card =
 
 /** What the learner did. The engine turns it into an FSRS grade (CONTRACTS.md §3 table). */
 export type Outcome =
-  | { kind: 'intro'; known: boolean }                                    // "I know it" vs "Learn it"
+  /** "Learn it" (known false) · "Rusty" (known true, rusty true: I know it but need to review it) · "I know it" (known true). */
+  | { kind: 'intro'; known: boolean; rusty?: boolean }
   | { kind: 'flip'; grade: Grade; ms: number }
   | { kind: 'choice'; correct: boolean; ms: number; hint?: boolean; replays?: number; slow?: boolean } // cloze, listen
   | { kind: 'speak'; score: number; tones: number; ms: number }          // score 0–100, tones 0–1 correct fraction

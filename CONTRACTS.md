@@ -72,14 +72,14 @@ After a review, the word's other card types wait until the next study day (sibli
 
 | Outcome | 1 Again | 2 Hard | 3 Good | 4 Easy |
 |---|---|---|---|---|
-| `intro` | | | learn it (enters learning steps) | "I know it" |
+| `intro` | | **Rusty** ("I know it but need to review it"): learning steps, back in a few minutes, then a short interval | **Learn it** (enters learning steps) | **I know it** |
 | `flip` | self-graded | | | |
 | `choice` (cloze) | wrong | right with hint, or > 15 s | right | never |
 | `choice` (listen) | wrong | right after ≥ 2 replays, or at 0.8× | right | right, first play, < 3 s |
 | `speak` | score < 60 or tones < 0.5 | < 75 or tones < 0.8 | < 90 | ≥ 90 and all tones right |
 | `verify` | no → back to Learning | | yes (verified) | |
 
-Then the peek cap (§2). A card the learner moves past without an answer (e.g. Speaking without the speech key) is skipped with `Session.skip(card)` and stays due. "I know it" words do not count toward `newPerDay`; at most `3 × newPerDay` intros per day.
+Then the peek cap (§2). A card the learner moves past without an answer (e.g. Speaking without the speech key) is skipped with `Session.skip(card)` and stays due. "I know it" and "Rusty" words do not count toward `newPerDay`; at most `3 × newPerDay` intros per day.
 
 **Reading support (fading pinyin),** from the recog card, first match wins:
 
