@@ -4,8 +4,7 @@ import type { Grade } from '../engine/types';
 import { Button, GradeButtons } from '../ui/components';
 import { useEngine, useSettings } from '../ui/engine-context';
 import { Icon } from '../ui/icons';
-import { navigate } from '../ui/router';
-import { Reading, SentenceRuby } from '../ui/ruby';
+import { BubbleScope, HanziText, Reading, SentenceRuby } from '../ui/ruby';
 import { useKeys } from '../ui/session-store';
 import { play } from '../ui/voice';
 import type { CardProps } from './session';
@@ -41,8 +40,8 @@ export function ReviewCard({ card, answer, next }: CardProps<'flip'>) {
         <div className="fade-in">
           <div className="headword">
             {revealed
-              ? <button type="button" className="h press" onClick={() => navigate(`#/word/${word.id}`)} aria-label={`${word.hanzi}, open word`}>{word.hanzi}</button>
-              : <div className="h" lang="zh-Hant-TW">{word.hanzi}</div>}
+              ? <div className="h"><HanziText text={word.hanzi} word={word} /></div>
+              : <BubbleScope disable={word.id}><div className="h"><HanziText text={word.hanzi} word={word} /></div></BubbleScope>}
             {revealed && (
               <>
                 <div className="py"><Reading word={word} /></div>

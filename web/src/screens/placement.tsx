@@ -7,6 +7,7 @@ import { Button, Confirm, Option, ProgressBar, SkillBands } from '../ui/componen
 import { useEngine, useSettings } from '../ui/engine-context';
 import { Icon, PlayGlyph } from '../ui/icons';
 import { navigate } from '../ui/router';
+import { HanziText } from '../ui/ruby';
 import { useKeys } from '../ui/session-store';
 import { canRecord, play, scoreSpeech, startRecording, stopAudio } from '../ui/voice';
 
@@ -99,7 +100,7 @@ export function PlacementScreen() {
   const pl = pRef.current;
   const prog = pl && view.kind !== 'error' ? pl.progress() : null;
   return (
-    <section className="session placement" aria-label="Level test">
+    <section className="session placement" aria-label="Level test" data-peek-context="placement">
       <div className="session-bar">
         <button type="button" className="icon-btn press" aria-label="Pause the test" onClick={() => (view.kind === 'error' ? navigate('#/today', { replace: true }) : setPausing(true))}>
           <Icon name="close" size={22} stroke={2} />
@@ -179,7 +180,7 @@ function YesNoItem({ item, onAnswer }: ItemProps<'yesno'>) {
     <div className="card fade-in">
       <div className="stage">
         <div className="pl-q center">Do you know this word?</div>
-        <div className="pl-word" lang="zh-Hant-TW">{item.hanzi}</div>
+        <div className="pl-word" lang="zh-Hant-TW"><HanziText text={item.hanzi} /></div>
       </div>
       <div className="dock">
         <SkipLink onSkip={skip} />
@@ -211,8 +212,8 @@ function ChoiceItem({ item, onAnswer }: ItemProps<'choice'>) {
     <div className="card fade-in">
       <div className="stage">
         {sentence
-          ? <div className="pl-pass zh" lang="zh-Hant-TW">{item.hanzi}</div>
-          : <div className="pl-word sm" lang="zh-Hant-TW">{item.hanzi}</div>}
+          ? <div className="pl-pass zh" lang="zh-Hant-TW"><HanziText text={item.hanzi} /></div>
+          : <div className="pl-word sm" lang="zh-Hant-TW"><HanziText text={item.hanzi} /></div>}
         <div className="pl-q">{sentence ? 'What does it say?' : 'What does it mean?'}</div>
         <div className="opts-col" role="group" aria-label="Options">
           {item.options.map((o, i) => <Option key={i} latin state={c.sel === i ? 'sel' : 'idle'} onClick={() => c.pick(i)}>{o}</Option>)}
@@ -326,7 +327,7 @@ function SpeakItem({ item, onAnswer }: ItemProps<'speak'>) {
     <div className="card fade-in">
       <div className="stage">
         <div className="pl-q center">Read it aloud</div>
-        <div className="pl-say" lang="zh-Hant-TW">{item.target}</div>
+        <div className="pl-say" lang="zh-Hant-TW"><HanziText text={item.target} /></div>
         <div className="pl-status" aria-live="polite">
           {msg ?? (phase === 'rec' ? 'Listening… tap to stop' : phase === 'busy' ? 'Checking…' : 'Tap the mic, then read the sentence.')}
         </div>

@@ -5,7 +5,7 @@ import type { Card, GradeResult, Outcome, Sentence, SpeechScore, Tone, ToneResul
 import { useEngine, useSettings } from '../ui/engine-context';
 import { Icon } from '../ui/icons';
 import { goBack } from '../ui/router';
-import { Pinyin, Ruby } from '../ui/ruby';
+import { HanziText, Pinyin, Ruby } from '../ui/ruby';
 import { useKeys } from '../ui/session-store';
 import { useApiStatus } from '../ui/status';
 import { canRecord, checkTones, play, scoreSpeech, startRecording, stopAudio } from '../ui/voice';
@@ -174,7 +174,7 @@ export function SpeakingCard({ card, answer, next, sentenceHint }: {
               : <span key={i}>{tk.t}</span>)}
           </div>
           <div className="tr">{fromSentence ? card.sentence!.en : card.word.meanings.join('; ')}</div>
-          {sentenceHint && <div className="tr zh" style={{ marginTop: 6 }}>{sentenceHint.hanzi}</div>}
+          {sentenceHint && <div className="tr zh" style={{ marginTop: 6 }}><HanziText text={sentenceHint.hanzi} /></div>}
         </div>
         {scoreArea}
         {(result?.tones || result?.score) && (

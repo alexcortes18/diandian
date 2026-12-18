@@ -1701,7 +1701,7 @@ def _char_glosses(glosses: list[str]) -> tuple[list[str], list[str]]:
     main: list[str] = []
     late: list[str] = []
     for g in glosses:
-        g = re.sub(r'\s*\((Taiwan|also) pr\. \[[^\]]*\]\)', '', g.strip())
+        g = re.sub(r'\s*\((Taiwan|also|colloquial) pr\.[^()]*\)', '', g.strip())
         if g.startswith('(') and g.endswith(')') and g.count('(') == 1:
             g = g[1:-1].strip()  # '(prefix indicating ordinal number, as in 第六 "sixth")'
         if ': ' in g and not HAN_RE.search(g):
@@ -1723,6 +1723,7 @@ def _char_glosses(glosses: list[str]) -> tuple[list[str], list[str]]:
             got = cedict_glosses([part], cap=8)
             if not got and len(part) > 40 and not DROP_GLOSS.match(part) and not HAN_RE.search(part):
                 head = part[:40].rsplit(' ', 1)[0]
+                head = re.split(r' (?:that|which|when|where) ', head)[0]
                 while head and DANGLING.search(head):
                     head = DANGLING.sub('', head).strip(' ;,.:')
                 got = [head] if head else []
@@ -1731,6 +1732,7 @@ def _char_glosses(glosses: list[str]) -> tuple[list[str], list[str]]:
                     x = x[:x.rindex('(')].strip()  # 'to be (followed by substantives only)' → 'to be'
                 if not x or re.fullmatch(r'[\d.,]+', x):
                     continue
+                odd = odd or bool(re.search(r'earthly branch|heavenly stem|compass point|°', x))
                 (late if odd or x.startswith('(') or len(x) > 32 else main).append(x)
     return main, late
 
@@ -1791,7 +1793,9 @@ def char_meanings(c: str, readings: list[str], cedict: dict | None = None,
         cands.sort(key=lambda x: x[:2])
         best = cands[0][:2]
         out: list[str] = []
-        for part in (2, 3):
+        # odd senses only when there is no plain one
+        parts = (2,) if any(cd[2] for cd in cands if cd[:2] == best) else (3,)
+        for part in parts:
             for cd in cands:
                 if cd[:2] != best:
                     continue

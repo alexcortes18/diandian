@@ -5,7 +5,7 @@ import { isSignedIn } from './ui/auth';
 import { EngineProvider, useEngine, useSettings } from './ui/engine-context';
 import { MAC, useMedia } from './ui/media';
 import { Sidebar, Tabbar, type TabKey } from './ui/nav';
-import { PeekProvider } from './ui/ruby';
+import { WordBubbleProvider } from './ui/ruby';
 import { navigate, useRoute, type Route } from './ui/router';
 import { PlacementScreen } from './screens/placement';
 import { PracticeScreen } from './screens/practice';
@@ -40,9 +40,9 @@ export function App({ engine }: { engine: Engine }) {
   }
   return (
     <EngineProvider engine={engine}>
-      <PeekProvider>
+      <WordBubbleProvider>
         <Shell />
-      </PeekProvider>
+      </WordBubbleProvider>
     </EngineProvider>
   );
 }

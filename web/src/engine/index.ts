@@ -20,6 +20,7 @@ import {
   type AnswerEvent,
   type Card,
   type CardId,
+  type CharInfo,
   type Engine,
   type GradeResult,
   type LevelIndex,
@@ -71,12 +72,14 @@ export const DEFAULT_SETTINGS: Settings = {
   accessCode: null,
   onboarded: false,
   name: null,
+  wordColors: true,
 };
 
 export const AUTO_SYNC_EVERY_MS = 5 * 60_000;
 export const AUTO_SYNC_AFTER_EVENTS = 20;
 export const STATUS_TTL_MS = 5 * 60_000;
 export const PEEK_DEDUPE_MS = 30_000;
+const MARK_CONTEXT_MAX = 120;
 
 export type EngineImplementation = Engine & {
   /** Stops timers and listeners, closes IndexedDB. */
@@ -245,6 +248,9 @@ class EngineImpl implements Engine {
   tokenize(text: string): Token[] {
     return this.pack ? this.pack.tokenize(text) : [{ t: text }];
   }
+  char(c: string): CharInfo | undefined {
+    return this.pack?.char(c);
+  }
 
   /* ───────────── plan and sessions ───────────── */
 
@@ -281,6 +287,46 @@ class EngineImpl implements Engine {
       kind: 'peek',
       data: { context: String(context ?? '').slice(0, 120) },
     });
+  }
+
+  /**
+   * Know / Don't know mark (CONTRACTS §8). Know on a word without a started card = "I know it" (Easy intro),
+   * unless today's 3 × newPerDay intro cap is used up (the mark is still recorded). Know on a card: no schedule
+   * change. Don't know: front of the New words frontier, or (started card) next grade capped at Hard and a
+   * Review card due now. Repeating the current mark with nothing in between writes nothing.
+   */
+  async mark(wordId: string, known: boolean, context: string): Promise<void> {
+    await this.init();
+    if (!this.pack?.word(wordId)) return;
+    const now = this.opts.now();
+    const rec = this.srs.wordsRec.get(wordId);
+    const recog = this.srs.card(wordId, 'recog');
+    const started = !!recog && recog.fsrs.state !== State.New;
+    // Same mark again with no review since: nothing changes (except a Know whose intro the cap blocked before).
+    const unchanged = rec?.mark === (known ? 'known' : 'unknown') && rec.markTs >= rec.lastReviewTs;
+    const intro = known && !started && !recog?.suspended && this.introCapLeft(now) > 0;
+    if (unchanged && !intro) return;
+    const data: Record<string, unknown> = { known, context: String(context ?? '').slice(0, MARK_CONTEXT_MAX) };
+    if (intro) data.intro = true;
+    await this.append({
+      id: this.nextId(now),
+      deviceId: this.deviceId,
+      ts: now,
+      cardId: `${wordId}:recog`,
+      kind: 'mark',
+      data,
+    });
+  }
+
+  markOf(wordId: string): 'known' | 'unknown' | null {
+    return this.srs.wordsRec.get(wordId)?.mark ?? null;
+  }
+
+  /** Intros still allowed today under the 3 × newPerDay cap (CONTRACTS §3). */
+  private introCapLeft(now: number): number {
+    const npd = Math.max(0, Math.floor(this.settingsVal.newPerDay));
+    const s = this.srs.days.get(studyDay(now));
+    return 3 * npd - (s?.intros ?? 0) - (s?.introsKnown ?? 0);
   }
 
   wordState(wordId: string): WordState {
@@ -715,6 +761,7 @@ function sanitizeSettings(s: Settings): Settings {
   out.onboarded = !!out.onboarded;
   out.accessCode = typeof out.accessCode === 'string' && out.accessCode.trim() ? out.accessCode.trim() : null;
   out.name = typeof out.name === 'string' && out.name.trim() ? out.name.trim().slice(0, 40) : null;
+  out.wordColors = out.wordColors !== false;
   return out;
 }
 

@@ -47,6 +47,7 @@ export class ContentPack {
   private readonly meaningKey = new Map<string, string[]>();
   /** Character → most common reading (first listed in chars.json). */
   private readonly charSyl = new Map<string, string>();
+  private readonly charInfo = new Map<string, CharInfo>();
   private maxFormLen = 1;
   /** Word ids in frontier order: level, then topic (in order of first appearance), then list order. */
   readonly frontierOrder: string[];
@@ -73,7 +74,11 @@ export class ContentPack {
       this.meaningKey.set(w.id, (w.meanings ?? []).map((m) => m.toLowerCase()));
     });
     for (const s of data.sentences) this.sentById.set(s.id, s);
-    for (const c of data.chars ?? []) if (c.syl?.length) this.charSyl.set(c.c, c.syl[0]);
+    for (const c of data.chars ?? []) {
+      if (!c || typeof c.c !== 'string') continue;
+      this.charInfo.set(c.c, c);
+      if (c.syl?.length) this.charSyl.set(c.c, c.syl[0]);
+    }
     for (const f of this.byForm.keys()) this.maxFormLen = Math.max(this.maxFormLen, [...f].length);
 
     const topicRank = new Map<string, number>();
@@ -94,6 +99,10 @@ export class ContentPack {
 
   word(id: string): Word | undefined {
     return this.byId.get(id);
+  }
+  /** Character lookup (readings, parts, meanings) from chars.json. */
+  char(c: string): CharInfo | undefined {
+    return this.charInfo.get(c);
   }
   /** Level-test pseudowords: the pack's bank, or a weaker one generated here (same recombination rule,
    *  checked against list forms and sentence text only) when the pack has none. */

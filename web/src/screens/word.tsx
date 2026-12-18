@@ -7,7 +7,7 @@ import { Button, ModeToggle, TopBar } from '../ui/components';
 import { useEngine, useEngineVersion, useSettings } from '../ui/engine-context';
 import { Icon } from '../ui/icons';
 import { navigate } from '../ui/router';
-import { Pinyin, Reading, SentenceRuby } from '../ui/ruby';
+import { BubbleScope, HanziText, Pinyin, Reading, SentenceRuby } from '../ui/ruby';
 import { useKeys } from '../ui/session-store';
 import { humanInterval, shortInterval } from '../ui/format';
 import { play } from '../ui/voice';
@@ -36,7 +36,7 @@ function WordBody({ word, state }: { word: Word; state: WordState | null }) {
       seen.add(c);
       const shown = new Set([word.hanzi]);
       const others = engine.search(c).filter((w) => w.hanzi.includes(c) && !shown.has(w.hanzi) && !!shown.add(w.hanzi)).slice(0, 3);
-      return [{ c, syl: word.syl[i], tone: word.tones[i], others }];
+      return [{ c, syl: word.syl[i], tone: word.tones[i], others, meanings: engine.char(c)?.meanings ?? [] }];
     });
   }, [engine, word]);
 
@@ -44,7 +44,7 @@ function WordBody({ word, state }: { word: Word; state: WordState | null }) {
     <>
       <div className="hw">
         <div>
-          <div className="h" lang="zh-Hant-TW">{word.hanzi}</div>
+          <div className="h"><HanziText text={word.hanzi} word={word} /></div>
           <div className="py"><Reading word={word} /></div>
         </div>
         <button type="button" className="round-btn press" aria-label="Play the word"
@@ -76,6 +76,7 @@ function WordBody({ word, state }: { word: Word; state: WordState | null }) {
               <div className="c">{ch.c}</div>
               <div className="t">
                 <Pinyin syl={[ch.syl]} tones={[ch.tone]} />
+                {ch.meanings.length > 0 && <span className="cmean"> · {ch.meanings.join('; ')}</span>}
                 {' '}
                 <small>
                   {ch.others.length ? ch.others.map((o, j) => (
@@ -107,7 +108,7 @@ export function WordIntroCard({ card, answer, next }: CardProps<'intro'>) {
   });
   return (
     <div className="card">
-      <div className="stage fade-in"><WordBody word={card.word} state={null} /></div>
+      <div className="stage fade-in"><BubbleScope hideMarks={card.word.id}><WordBody word={card.word} state={null} /></BubbleScope></div>
       <div className="dock">
         <div className="intro-btns" role="group" aria-label="Do you know this word?">
           <Button variant="soft" busy={busy === 'know'} disabled={!!busy} onClick={() => void go('know')}>I know it</Button>

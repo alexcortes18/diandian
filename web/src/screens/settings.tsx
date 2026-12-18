@@ -97,6 +97,9 @@ export function SettingsScreen() {
         <div className="r"><span>Zhuyin<span className="sub-note">Instead of pinyin, ㄅㄆㄇ</span></span>
           <Switch label="Zhuyin instead of pinyin" checked={s.script === 'zhuyin'} onChange={(v) => set({ script: v ? 'zhuyin' : 'pinyin' })} />
         </div>
+        <div className="r"><span>Word colors (Know / Don't know)<span className="sub-note">Green and red underlines on words you marked</span></span>
+          <Switch label="Word colors (Know / Don't know)" checked={s.wordColors} onChange={(v) => set({ wordColors: v })} />
+        </div>
       </div>
 
       <div className="grp"><div className="label">Audio and writing</div>

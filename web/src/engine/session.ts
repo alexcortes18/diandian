@@ -198,16 +198,29 @@ export function newWordBudget(core: Pick<Core, 'srs' | 'pack' | 'settings'>, now
 export function frontier(core: Pick<Core, 'srs' | 'pack'>, n: number, skip?: Set<string>): Word[] {
   const out: Word[] = [];
   if (n <= 0) return out;
-  for (const id of core.pack.frontierOrder) {
-    if (skip?.has(id)) continue;
+  const seen = new Set<string>();
+  const take = (id: string): boolean => {
+    if (seen.has(id) || skip?.has(id)) return false;
+    seen.add(id);
     const c = core.srs.card(id, 'recog');
-    if (c && (c.fsrs.state !== State.New || c.suspended)) continue;
+    if (c && (c.fsrs.state !== State.New || c.suspended)) return false;
     const w = core.pack.word(id);
-    if (!w) continue;
+    if (!w) return false;
     out.push(w);
-    if (out.length >= n) break;
-  }
+    return out.length >= n;
+  };
+  // Don't know marks first (CONTRACTS §8), most recent mark first.
+  for (const id of markedUnknown(core.srs)) if (take(id)) return out;
+  for (const id of core.pack.frontierOrder) if (take(id)) return out;
   return out;
+}
+
+/** Words whose latest mark is Don't know, most recent mark first. */
+export function markedUnknown(srs: SrsState): string[] {
+  const list: { id: string; ts: number }[] = [];
+  for (const [id, w] of srs.wordsRec) if (w.mark === 'unknown') list.push({ id, ts: w.markTs });
+  list.sort((a, b) => b.ts - a.ts || (a.id < b.id ? -1 : 1));
+  return list.map((x) => x.id);
 }
 
 /** Words introduced this study day, still in learning steps, not yet spoken today. */

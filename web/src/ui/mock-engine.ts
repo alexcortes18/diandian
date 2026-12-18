@@ -1,11 +1,11 @@
 // In-memory Engine on the 15-word fixture pack, so every screen works in `npm run dev` before the real
 // engine (src/engine, agent B) is wired in. Believable, not exact: a simplified scheduler stands in for FSRS.
 import type {
-  Card, CardId, CardType, Engine, Grade, GradeResult, LevelIndex, Manifest, Outcome, PlacementResult, Progress, Sentence, Session,
-  SessionMode, SessionSummary, Settings, Support, SyncResult, TodayPlan, Word, WordState,
+  Card, CardId, CardType, CharInfo, Engine, Grade, GradeResult, LevelIndex, Manifest, Outcome, PlacementResult, Progress, Sentence, Session,
+  SessionMode, SessionSummary, Settings, Support, SyncResult, TodayPlan, Token, Tone, Word, WordState,
 } from '../engine/types';
 import { LEVEL_NAMES } from '../engine/types';
-import { fixtureManifest, fixtureSentences, fixtureWords } from '../fixtures/pack';
+import { fixtureChars, fixtureManifest, fixtureSentences, fixtureWords } from '../fixtures/pack';
 import { shortInterval, stripTones } from './format';
 import { createMockPlacement } from './mock-placement';
 
@@ -25,6 +25,7 @@ export interface MockOptions {
   words?: Word[];
   sentences?: Sentence[];
   manifest?: Manifest;
+  chars?: CharInfo[];
   /** Level test includes the Speaking section (default: when an access code is saved). */
   speech?: boolean;
   /** A finished level test to start with (default none). */
@@ -33,7 +34,7 @@ export interface MockOptions {
 
 const DEFAULT_SETTINGS: Settings = {
   readingMode: 'auto', script: 'pinyin', newPerDay: 20, dailyMinutes: 60, writing: false, aiEnabled: true,
-  audioRate: 1, accessCode: null, onboarded: false, name: 'Alex',
+  audioRate: 1, accessCode: null, onboarded: false, name: 'Alex', wordColors: true,
 };
 const SETTINGS_KEY = 'diandian.mock.settings';
 
@@ -58,6 +59,13 @@ export function createMockEngine(opts: MockOptions = {}): Engine {
   const manifest = opts.manifest ?? fixtureManifest;
   const wordById = new Map(words.map((w) => [w.id, w]));
   const sentById = new Map(sentences.map((s) => [s.id, s]));
+  // The fixture chars have no meanings: borrow them from one-character words so the bubble has something to show.
+  const charByC = new Map((opts.chars ?? fixtureChars).map((c) => {
+    const w = c.meanings ? undefined : words.find((x) => x.hanzi === c.c);
+    return [c.c, w ? { ...c, meanings: w.meanings.slice(0, 3) } : c];
+  }));
+  /** Know / Don't know marks (CONTRACTS §8). */
+  const marks = new Map<string, { known: boolean; ts: number }>();
   const persist = (opts.persist ?? true) && typeof localStorage !== 'undefined';
 
   const cards = new Map<CardId, MCard>();
@@ -205,7 +213,10 @@ export function createMockEngine(opts: MockOptions = {}): Engine {
     return [...cards.values()].filter((c) => !c.suspended && c.state !== 'new' && types.includes(c.type) && c.due < end)
       .sort((a, b) => R(a) - R(b));
   };
-  const newWords = () => words.filter((w) => !cards.has(`${w.id}:recog` as CardId)).sort((a, b) => a.level - b.level);
+  // Don't know marks first (latest first), then level order.
+  const markRank = (id: string) => { const m = marks.get(id); return m && !m.known ? -m.ts : 0; };
+  const newWords = () => words.filter((w) => !cards.has(`${w.id}:recog` as CardId))
+    .sort((a, b) => markRank(a.id) - markRank(b.id) || a.level - b.level);
   const speakable = () => words.filter((w) => recogS(w.id) >= 4 && w.sentences.length);
 
   async function today(): Promise<TodayPlan> {
@@ -294,6 +305,8 @@ export function createMockEngine(opts: MockOptions = {}): Engine {
         let capped = false;
         if (peekedSince.has(wordId) && grade > 2 && outcome.kind !== 'intro') { grade = 2; capped = true; }
         peekedSince.delete(wordId);
+        const mk = marks.get(wordId);
+        if (mk && !mk.known && grade >= 3 && !(outcome.kind === 'intro' && !outcome.known)) marks.set(wordId, { known: true, ts: mk.ts });
         const id = card.kind === 'intro' ? (`${wordId}:recog` as CardId) : card.cardId;
         const before = support(wordId);
         const prev = cards.get(id);
@@ -323,6 +336,40 @@ export function createMockEngine(opts: MockOptions = {}): Engine {
     });
   }
 
+  /* ── tokenizer: longest list-word match, other Han characters with their chars.json reading ── */
+  const forms = new Map<string, Word>();
+  let maxLen = 1;
+  for (const w of words) for (const f of [w.hanzi, ...w.forms]) { if (!forms.has(f)) forms.set(f, w); maxLen = Math.max(maxLen, [...f].length); }
+  const toneOfSyl = (s: string): Tone => {
+    const d = s.normalize('NFD');
+    return d.includes('\u0304') ? 1 : d.includes('\u0301') ? 2 : d.includes('\u030C') ? 3 : d.includes('\u0300') ? 4 : s ? 5 : 0;
+  };
+  function tokenize(text: string): Token[] {
+    const cps = [...text];
+    const out: Token[] = [];
+    let plain = '';
+    const flush = () => { if (plain) { out.push({ t: plain }); plain = ''; } };
+    for (let i = 0; i < cps.length;) {
+      if (!/\p{Script=Han}/u.test(cps[i])) { plain += cps[i++]; continue; }
+      flush();
+      let hit: Word | undefined, len = 0;
+      for (let n = Math.min(maxLen, cps.length - i); n >= 1 && !hit; n--) { hit = forms.get(cps.slice(i, i + n).join('')); len = n; }
+      if (hit) {
+        const t = cps.slice(i, i + len).join('');
+        const same = t === hit.hanzi;
+        const syl = same ? hit.syl : cps.slice(i, i + len).map((c) => charByC.get(c)?.syl[0] ?? '');
+        out.push({ t, w: hit.id, syl, tones: same ? hit.tones : syl.map(toneOfSyl) });
+        i += len;
+      } else {
+        const sy = charByC.get(cps[i])?.syl[0] ?? '';
+        out.push({ t: cps[i], syl: [sy], tones: [toneOfSyl(sy)] });
+        i++;
+      }
+    }
+    flush();
+    return out;
+  }
+
   /* ── the Engine ── */
   const engine: Engine = {
     async init() { await wait(undefined); },
@@ -342,7 +389,31 @@ export function createMockEngine(opts: MockOptions = {}): Engine {
       if (!item.audio) return null;
       return `${manifest.audioBase}${'tokens' in item ? 's' : 'w'}/${item.id}.m4a`;
     },
-    tokenize: (text) => [{ t: text }],
+    tokenize,
+    char: (c) => charByC.get(c),
+    async mark(wordId, known) {
+      if (!wordById.get(wordId)) return;
+      const at = now();
+      marks.set(wordId, { known, ts: at });
+      const id = `${wordId}:recog` as CardId;
+      const c = cards.get(id);
+      if (known && (!c || c.state === 'new')) {
+        const intros = todays().filter((a) => a.intro).length;
+        if (intros < 3 * settings.newPerDay) {
+          cards.set(id, { id, wordId, type: 'recog', state: 'review', S: 15, due: at + 15 * DAY, last: at, suspended: false, reps: 1 });
+          answers.push({ ts: at, ms: 0, mode: 'new', type: 'recog', grade: 4, intro: true, wordId });
+        }
+      } else if (!known && c && c.state !== 'new') {
+        peekedSince.add(wordId);
+        if (c.state === 'review' && c.due > at) cards.set(id, { ...c, due: at });
+      }
+      unsynced++;
+      emit();
+    },
+    markOf(wordId) {
+      const m = marks.get(wordId);
+      return m ? (m.known ? 'known' : 'unknown') : null;
+    },
     async placement(o) {
       if (!livePlacement || livePlacement.finished || o?.restart) {
         livePlacement = createMockPlacement({

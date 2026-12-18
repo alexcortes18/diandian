@@ -79,7 +79,7 @@ describe('peek', () => {
     expect(el.className).toContain('peek');
   });
 
-  it('a first tap on a faint word only brightens it (no peek); holding peeks', async () => {
+  it('a tap on a faint word brightens it and opens the bubble (a peek); holding also opens', async () => {
     vi.useFakeTimers();
     try {
       const { engine, peek, ui } = setup();
@@ -87,11 +87,13 @@ describe('peek', () => {
       const el = screen.getByRole('button', { name: /不/ });
       await act(async () => { fireEvent.pointerDown(el); fireEvent.pointerUp(el); });
       expect(el.className).toContain('bright');
-      expect(peek).not.toHaveBeenCalled();
+      expect(screen.getByRole('dialog')).toBeTruthy();
+      expect(peek).toHaveBeenCalledTimes(1);
+      // tapping it again closes it
+      await act(async () => { fireEvent.pointerDown(el); fireEvent.pointerUp(el); });
       expect(screen.queryByRole('dialog')).toBeNull();
       await act(async () => { fireEvent.pointerDown(el); vi.advanceTimersByTime(400); });
       expect(screen.getByRole('dialog')).toBeTruthy();
-      expect(peek).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
     }

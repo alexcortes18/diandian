@@ -186,6 +186,40 @@ rt { font-family: var(--latin); font-size: max(.42em, 10.5px); font-weight: 500;
 .peek-bubble .mean { color: rgba(255,255,255,.82); margin-top: 3px; font-size: 13.5px; line-height: 1.35; }
 .peek-bubble .open { display: inline-flex; align-items: center; gap: 2px; margin-top: 8px; color: #fff; font-weight: 600; font-size: 13px; opacity: .9; }
 
+/* word bubble (CONTRACTS §8): word line, one row per character, Know / Don't know */
+.word-bubble { width: max-content; min-width: 180px; max-width: min(340px, calc(100vw - 16px)); outline: none; }
+.word-bubble:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.word-bubble .ph { flex-wrap: wrap; row-gap: 0; }
+.word-bubble .ph b { font-size: 24px; line-height: 1.25; }
+.word-bubble .ph .rd { font-size: 15px; }
+.word-bubble .mean .wlv { color: rgba(255,255,255,.5); }
+.word-bubble .nl { color: rgba(255,255,255,.5); font-size: 12px; margin-top: 2px; }
+.word-bubble .chars { list-style: none; margin-top: 8px; padding-top: 6px; border-top: 1px solid rgba(255,255,255,.14); display: grid; gap: 3px; }
+.word-bubble .chars li { display: grid; grid-template-columns: auto auto 1fr; align-items: baseline; column-gap: 8px; }
+.word-bubble .chars b { font-family: var(--cjk); font-size: 17px; font-weight: 500; }
+.word-bubble .chars .cp { font-size: 13px; font-weight: 600; min-width: 2.6em; }
+.word-bubble .chars .cm { color: rgba(255,255,255,.78); font-size: 12.5px; line-height: 1.3; }
+.word-bubble .chars .p1, .word-bubble .rd .p1 { color: #ff8a8d; } .word-bubble .chars .p2, .word-bubble .rd .p2 { color: #ffb547; }
+.word-bubble .chars .p3, .word-bubble .rd .p3 { color: #5fd39d; } .word-bubble .chars .p4, .word-bubble .rd .p4 { color: #8fb0ff; }
+.word-bubble .chars .p5, .word-bubble .rd .p5 { color: #c3c6cc; }
+.word-bubble .acts { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
+.word-bubble .acts .open { margin-top: 0; }
+.word-bubble .marks { display: flex; gap: 6px; }
+.word-bubble .mk { min-height: 32px; padding: 0 12px; border-radius: 999px; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
+  background: transparent; color: #fff; border: 1.5px solid rgba(255,255,255,.28); transition: background-color .15s ease, border-color .15s ease; }
+.word-bubble .mk.know { border-color: #5fd39d; color: #5fd39d; }
+.word-bubble .mk.dont { border-color: #ff8a8d; color: #ff8a8d; }
+.word-bubble .mk.know.on { background: var(--good); border-color: var(--good); color: #fff; }
+.word-bubble .mk.dont.on { background: var(--bad); border-color: var(--bad); color: #fff; }
+.word-bubble .mk:focus-visible, .word-bubble .open:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.w:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.w.bare { cursor: pointer; }
+/* Know / Don't know marks: a 2 px underline at the bottom of the word box, under the pinyin row */
+.w.mk-known, .w.mk-unknown { background-repeat: no-repeat; background-size: 100% 2px; background-position: 0 100%; border-radius: 0; padding-bottom: 4px; }
+.w.mk-known { background-image: linear-gradient(var(--good), var(--good)); }
+.w.mk-unknown { background-image: linear-gradient(var(--bad), var(--bad)); }
+.htext { font-family: var(--cjk); }
+
 /* ───────────── shell ───────────── */
 .shell { min-height: 100dvh; }
 .main { min-width: 0; }
@@ -551,6 +585,8 @@ rt { font-family: var(--latin); font-size: max(.42em, 10.5px); font-weight: 500;
 
 @media (prefers-reduced-motion: reduce) {
   :root { --press: none; }
+  .peek-bubble, .word-bubble { animation: none; }
+  .w, .w rt, .w .zcol, .w .zm, .word-bubble .mk { transition: none; }
   .press, .progress > i, .sw::after, .mic .ring { transition-property: opacity, background-color, border-color, color; }
   .sheet { animation: fadeIn .18s ease; }
   .btn .spin, .splash .logo-word { animation: none; }
@@ -647,3 +683,5 @@ rt { font-family: var(--latin); font-size: max(.42em, 10.5px); font-weight: 500;
   .intro-btns .btn { font-size: 15px; }
 }
 .r .text-btn { white-space: nowrap; flex: none; }
+.fade-row .open-w { margin-left: auto; color: var(--ink3); align-self: center; }
+.ch .cmean { color: var(--ink2); font-size: 13px; }

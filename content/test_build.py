@@ -118,9 +118,55 @@ def test_sentence_shape(sentences):
 def test_char_shape(pack):
     for c in pack['chars']:
         check_keys(c, {'c': str, 'syl': list, 'firstLevel': int},
-                   {'radical': str, 'parts': list, 'strokes': int, 'strokeData': bool, 'twOrderDiffers': bool}, c['c'])
+                   {'radical': str, 'parts': list, 'strokes': int, 'strokeData': bool, 'twOrderDiffers': bool,
+                    'meanings': list}, c['c'])
         assert len(c['c']) == 1 and han(c['c'])
         assert c['syl'], c
+        if 'meanings' in c:
+            assert 1 <= len(c['meanings']) <= 3 and all(isinstance(m, str) and m.strip() for m in c['meanings']), c
+
+
+def test_char_meanings_coverage(pack):
+    """Hover bubble (CONTRACTS §8): nearly every character has a meaning; common ones are clean."""
+    chars = {c['c']: c for c in pack['chars']}
+    have = sum(1 for c in chars.values() if c.get('meanings'))
+    assert have / len(chars) >= 0.97, f'{have}/{len(chars)}'
+    for c in chars.values():
+        for m in c.get('meanings', []):
+            assert not m.lower().startswith(('variant of', 'cl:', 'see ', 'used in')), (c['c'], m)
+            assert 'Taiwan pr' not in m and '[' not in m, (c['c'], m)
+    assert 'tea' in chars['茶']['meanings']
+    assert chars['我']['meanings'][0] == 'I'
+    assert 'and' in chars['和']['meanings']          # hé 'and', not the mahjong/huo senses
+    assert chars['是']['meanings'][0] == 'to be'
+    assert all('surname' not in m for m in chars['王']['meanings'])
+
+
+def test_char_meanings_rule():
+    ced = {
+        '好': [(('hao3',), ['good', 'appropriate'], False, None), (('hao4',), ['to be fond of'], False, None)],
+        '和': [(('He2',), ['surname He'], True, None),
+               (('he2',), ['(joining two nouns) and; together with (Taiwan pr. [han4])', '(math.) sum'], False, None),
+               (('huo4',), ['to mix together'], False, None)],
+        '垃': [(('la1',), ['used in 垃圾[la1 ji1]', 'Taiwan pr. [le4]'], False, ('le4',))],
+        '智': [(('zhi4',), ['(literary) wise; wisdom'], False, None)],
+        '第': [(('di4',), ['(prefix indicating ordinal number, as in 第六[di4 liu4] "sixth")', '(old) residence of a high official'], False, None)],
+        '些': [(('xie1',), ['classifier indicating a small amount or small number greater than 1: some, a few, several'], False, None)],
+        '姓': [(('Xing4',), ['surname Xing'], True, None)],
+        '咱': [(('zan2',), ['variant of 喒[zan2]'], False, None)],
+        '喒': [(('zan2',), ['we (including the listener)'], False, None)],
+    }
+    cm = build.char_meanings
+    assert cm('好', ['hào'], ced) == ['to be fond of']             # the TOCFL reading wins
+    assert cm('好', ['hǎo', 'hào'], ced) == ['good', 'appropriate']
+    assert cm('和', ['hé'], ced) == ['and', 'together with', 'sum']
+    assert cm('垃', ['lè'], ced, word_gloss=lambda c, w: (w, 'garbage') if w else None) == ['in 垃圾 (garbage)']
+    assert cm('智', ['zhì'], ced) == ['wise', 'wisdom']               # literary senses when nothing else
+    assert cm('第', ['dì'], ced) == ['prefix indicating ordinal number']
+    assert cm('些', ['xiē'], ced) == ['some', 'a few', 'several']
+    assert cm('姓', ['xìng'], ced) == ['surname Xing']               # surname only when nothing else
+    assert cm('咱', ['zán'], ced) == ['we']  # variant → the other character
+    assert cm('無', ['wú'], ced) == []
 
 
 def test_json_is_compact(pack):

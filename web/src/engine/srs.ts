@@ -17,7 +17,7 @@ export const scheduler = fsrs({ request_retention: RETENTION, enable_short_term:
 const W = scheduler.parameters.w;
 
 export const CARD_TYPES: readonly CardType[] = ['recog', 'listen', 'cloze', 'speak', 'recall', 'write'];
-const KINDS = new Set(['review', 'peek', 'seed', 'verify', 'suspend', 'unsuspend', 'reset', 'talk', 'placement']);
+const KINDS = new Set(['review', 'peek', 'seed', 'verify', 'suspend', 'unsuspend', 'reset', 'talk', 'placement', 'mark']);
 
 /** Seconds per item used when an answer has no measured time (CONTRACTS §3 estimates). */
 export const EST_MS: Record<string, number> = {
@@ -53,6 +53,10 @@ export interface WordRec {
   peekedSinceReview: boolean;
   /** Last review of any of the word's cards. */
   lastReviewTs: number;
+  /** Know / Don't know mark (CONTRACTS §8): the latest mark, cleared to 'known' by a review graded ≥ Good. */
+  mark: 'known' | 'unknown' | null;
+  /** ts of the latest mark event (0 = never marked). */
+  markTs: number;
 }
 
 export interface DayStat {
@@ -187,7 +191,7 @@ export class SrsState {
   wordRec(wordId: string): WordRec {
     let w = this.wordsRec.get(wordId);
     if (!w) {
-      w = { peeks: [], peekedSinceReview: false, lastReviewTs: 0 };
+      w = { peeks: [], peekedSinceReview: false, lastReviewTs: 0, mark: null, markTs: 0 };
       this.wordsRec.set(wordId, w);
     }
     return w;
@@ -269,6 +273,8 @@ export class SrsState {
         const w = this.wordRec(wordId);
         w.lastReviewTs = e.ts;
         w.peekedSinceReview = false;
+        // A red word turns green after a review graded Good or Easy ("Learn it" intros don't count: that says "I don't know it").
+        if (w.mark === 'unknown' && grade >= 3 && !(e.ex === 'intro' && !e.data?.known)) w.mark = 'known';
         const s = this.dayStat(this.dayCache.get(e.ts));
         s.answers++;
         s.ms += Math.min(e.ms ?? EST_MS[e.ex ?? 'flip'] ?? 8_000, MAX_ANSWER_MS);
@@ -298,6 +304,33 @@ export class SrsState {
         c.lastReviewTs = e.ts;
         c.seeded = true;
         c.verified = false;
+        return;
+      }
+      case 'mark': {
+        const known = e.data?.known;
+        if (typeof known !== 'boolean') return;
+        const w = this.wordRec(wordId);
+        w.mark = known ? 'known' : 'unknown';
+        w.markTs = e.ts;
+        const c = this.card(wordId, 'recog');
+        const started = !!c && c.fsrs.state !== State.New;
+        if (known) {
+          // Know on a word without a card = "I know it" (Easy intro). The marking device decides whether the
+          // 3 × newPerDay intro cap allowed it (data.intro); a card made meanwhile on another device wins.
+          if (started || e.data?.intro !== true) return;
+          const rc = this.ensureCard(`${wordId}:recog`, wordId, 'recog', e.ts);
+          rc.fsrs = scheduler.next(rc.fsrs, new Date(e.ts), 4 as FsrsGrade).card;
+          rc.lastReviewTs = e.ts;
+          rc.reviewed = true;
+          w.lastReviewTs = e.ts;
+          this.dayStat(this.dayCache.get(e.ts)).introsKnown++;
+          return;
+        }
+        // Don't know on a started card: next grade capped at Hard (peek-cap machinery); a Review card is due now.
+        // On a word without a card: front of the New words frontier (session.ts reads mark/markTs).
+        if (!started) return;
+        w.peekedSinceReview = true;
+        if (c.fsrs.state === State.Review && c.fsrs.due.getTime() > e.ts) c.fsrs = { ...c.fsrs, due: new Date(e.ts) };
         return;
       }
       case 'suspend':

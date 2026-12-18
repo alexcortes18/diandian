@@ -4,7 +4,7 @@ import { Button, Option, type OptionState } from '../ui/components';
 import { useEngine, useSettings } from '../ui/engine-context';
 import { Icon } from '../ui/icons';
 import { navigate } from '../ui/router';
-import { SentenceRuby } from '../ui/ruby';
+import { HanziText, SentenceRuby } from '../ui/ruby';
 import { useKeys } from '../ui/session-store';
 import type { CardProps } from './session';
 
@@ -52,7 +52,7 @@ export function ClozeCard({ card, answer, next }: CardProps<'cloze'>) {
           <div className="cloze-sent">
             <SentenceRuby sentence={sentence} blank={card.blank} renderBlank={() => (
               <span className={`blank${answered ? ' ok' : ''}`} aria-label={answered ? word.hanzi : 'blank'}>
-                {answered ? word.hanzi : '　'}
+                {answered ? <HanziText text={word.hanzi} word={word} /> : '　'}
               </span>
             )} />
           </div>

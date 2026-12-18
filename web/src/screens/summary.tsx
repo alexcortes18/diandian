@@ -3,7 +3,23 @@ import { Button, ProgressBar } from '../ui/components';
 import { useEngine, useEngineQuery } from '../ui/engine-context';
 import { navigate, stepHash } from '../ui/router';
 import { lastSummary } from '../ui/session-store';
+import { HanziText } from '../ui/ruby';
+import { Icon } from '../ui/icons';
+import type { Word } from '../engine/types';
 import { scenarioOfDay } from './today';
+
+/** A word with the bubble on its hanzi (Know / Don't know there) and a chevron that opens it. */
+function WordRow({ w }: { w: Word }) {
+  return (
+    <div className="fade-row" data-peek-context="summary">
+      <span className="c"><HanziText text={w.hanzi} word={w} /></span>
+      <span className="e">{w.meanings[0]}</span>
+      <button type="button" className="icon-btn press open-w" aria-label={`Open ${w.hanzi}`} onClick={() => navigate(`#/word/${w.id}`)}>
+        <Icon name="chevron" size={18} />
+      </button>
+    </div>
+  );
+}
 
 export function SummaryScreen() {
   const engine = useEngine();
@@ -39,21 +55,13 @@ export function SummaryScreen() {
         {faded.length > 0 && (
           <div style={{ marginTop: 30 }}>
             <div className="label" style={{ marginBottom: 4 }}>Faded today · no pinyin needed</div>
-            {faded.map((w) => (
-              <button key={w.id} type="button" className="fade-row press" onClick={() => navigate(`#/word/${w.id}`)}>
-                <span className="c">{w.hanzi}</span><span className="e">{w.meanings[0]}</span>
-              </button>
-            ))}
+            {faded.map((w) => <WordRow key={w.id} w={w} />)}
           </div>
         )}
         {s && s.hardest.length > 0 && (
           <div style={{ marginTop: 24 }}>
             <div className="label" style={{ marginBottom: 4 }}>Coming back soon</div>
-            {s.hardest.map((id) => engine.word(id)).filter((w) => !!w).map((w) => (
-              <button key={w.id} type="button" className="fade-row press" onClick={() => navigate(`#/word/${w.id}`)}>
-                <span className="c">{w.hanzi}</span><span className="e">{w.meanings[0]}</span>
-              </button>
-            ))}
+            {s.hardest.map((id) => engine.word(id)).filter((w) => !!w).map((w) => <WordRow key={w.id} w={w} />)}
           </div>
         )}
         <div className="tmr">Tomorrow: <b>{progress.forecast[1] ?? 0} reviews</b></div>
