@@ -36,6 +36,8 @@ export function SessionScreen({ mode, panel = false, onFinished }: { mode: Sessi
   const [seq, setSeq] = useState(0); // one per card shown, so answering never remounts the card
   const sessRef = useRef<Session | null>(null);
   const liveRef = useRef<{ card: Card | null } | null>(null);
+  /** The shown card was graded (so moving on needs no skip). */
+  const answeredRef = useRef(false);
 
   const finish = useCallback((s: Session) => {
     const sum = s.finish();
@@ -50,6 +52,7 @@ export function SessionScreen({ mode, panel = false, onFinished }: { mode: Sessi
       const c = await s.next();
       if (liveRef.current) liveRef.current.card = c;
       if (!c && s.done() > 0) { finish(s); return; }
+      answeredRef.current = false;
       setSeq((n) => n + 1);
       setCard(c);
     } catch (e) {
@@ -73,10 +76,17 @@ export function SessionScreen({ mode, panel = false, onFinished }: { mode: Sessi
   const answer = useCallback(async (o: Outcome) => {
     const s = sessRef.current!;
     const r = await s.answer(card as Card, o);
+    answeredRef.current = true;
     force((n) => n + 1);
     return r;
   }, [card]);
-  const next = useCallback(() => { if (sessRef.current) void advance(sessRef.current); }, [advance]);
+  const next = useCallback(() => {
+    const s = sessRef.current;
+    if (!s) return;
+    // Moving on without a grade (e.g. Speaking with no speech key): the card stays due.
+    if (card && !answeredRef.current) s.skip(card);
+    void advance(s);
+  }, [advance, card]);
 
   const done = session?.done() ?? 0;
   const total = Math.max(session?.total() ?? 0, done);

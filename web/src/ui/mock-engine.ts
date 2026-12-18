@@ -28,7 +28,7 @@ export interface MockOptions {
 
 const DEFAULT_SETTINGS: Settings = {
   readingMode: 'auto', script: 'pinyin', newPerDay: 20, dailyMinutes: 60, writing: false, aiEnabled: true,
-  audioRate: 1, accessCode: null, onboarded: false,
+  audioRate: 1, accessCode: null, onboarded: false, name: 'Alex',
 };
 const SETTINGS_KEY = 'diandian.mock.settings';
 
@@ -269,6 +269,7 @@ export function createMockEngine(opts: MockOptions = {}): Engine {
       id: sid, mode,
       total: () => planned + extra,
       done: () => done,
+      skip() { pos++; },
       async next() {
         while (pos < queue.length) {
           const q = queue[pos];
@@ -333,6 +334,8 @@ export function createMockEngine(opts: MockOptions = {}): Engine {
       if (!item.audio) return null;
       return `${manifest.audioBase}${'tokens' in item ? 's' : 'w'}/${item.id}.m4a`;
     },
+    tokenize: (text) => [{ t: text }],
+    async recordTalk() { await wait(undefined); },
     today,
     session,
     supportFor: support,

@@ -5,7 +5,7 @@ import { SCENARIOS } from '../../api/_scenarios';
 import type { Recording, Scenario, TalkResponse } from '../engine/types';
 import { LEVEL_NAMES } from '../engine/types';
 import { Pill } from '../ui/components';
-import { useSettings } from '../ui/engine-context';
+import { useEngine, useSettings } from '../ui/engine-context';
 import { Icon } from '../ui/icons';
 import { goBack, navigate } from '../ui/router';
 import { Ruby, useTokenizer } from '../ui/ruby';
@@ -69,12 +69,23 @@ function Chat({ scenario }: { scenario: Scenario }) {
   const [rec, setRec] = useState<'idle' | 'rec' | 'busy'>('idle');
   const [showWords, setShowWords] = useState(false);
   const recording = useRef<Recording | null>(null);
-  const chatId = useRef(`${scenario.key}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`);
+  // ≤ 32 chars of [A-Za-z0-9_-] (also used for the 'talk' log event)
+  const chatId = useRef(`${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`);
+  const engine = useEngine();
+  const started = useRef(Date.now());
+  const learnerSent = useRef(0);
   const list = useRef<HTMLDivElement>(null);
   const block = blocker(s.aiEnabled, s.accessCode, api);
 
   useEffect(() => { list.current?.scrollTo({ top: list.current.scrollHeight, behavior: 'smooth' }); }, [msgs.length, sending, err]);
-  useEffect(() => () => { recording.current?.cancel(); stopAudio(); }, []);
+  useEffect(() => () => {
+    recording.current?.cancel();
+    stopAudio();
+    // A chat with at least 3 learner messages completes today's Talk step.
+    if (learnerSent.current >= 3) {
+      void engine.recordTalk({ chatId: chatId.current, scenario: scenario.key, messages: learnerSent.current, ms: Date.now() - started.current }).catch(() => undefined);
+    }
+  }, [engine, scenario.key]);
 
   const send = async (raw = text) => {
     const t = raw.trim();
@@ -96,6 +107,7 @@ function Chat({ scenario }: { scenario: Scenario }) {
         return [...out, { role: 'assistant', text: r.data.reply }];
       });
       setLeft(r.data.left);
+      learnerSent.current++;
       void speakText(r.data.reply, s.audioRate);
     } else {
       const c = r.error.code;

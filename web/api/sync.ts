@@ -12,12 +12,13 @@ export const MAX_EVENTS = 2000;
 export const PAGE = 2000;
 const LOG = 'events';
 
-const KINDS: EventKind[] = ['review', 'peek', 'seed', 'verify', 'suspend', 'unsuspend', 'reset'];
+const KINDS: EventKind[] = ['review', 'peek', 'seed', 'verify', 'suspend', 'unsuspend', 'reset', 'talk'];
 const EXERCISES: Exercise[] = ['intro', 'flip', 'cloze', 'listen', 'speak', 'write', 'verify', 'placement', 'talk'];
 const CARD_TYPES: CardType[] = ['recog', 'listen', 'cloze', 'speak', 'recall', 'write'];
 const ID_RE = /^[A-Za-z0-9._:-]{1,96}$/;
 const DEVICE_RE = /^[A-Za-z0-9._-]{1,64}$/;
 const CARD_RE = new RegExp(`^[A-Za-z0-9_-]{1,32}:(${CARD_TYPES.join('|')})$`);
+const TALK_RE = /^[A-Za-z0-9_-]{1,32}:talk$/;
 
 function isObj(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -30,8 +31,8 @@ export function cleanEvent(v: unknown): AnswerEvent | string {
   if (typeof id !== 'string' || !ID_RE.test(id)) return 'bad id';
   if (typeof deviceId !== 'string' || !DEVICE_RE.test(deviceId)) return 'bad deviceId';
   if (typeof ts !== 'number' || !Number.isFinite(ts) || ts < 0) return 'bad ts';
-  if (typeof cardId !== 'string' || !CARD_RE.test(cardId)) return 'bad cardId';
   if (typeof kind !== 'string' || !KINDS.includes(kind as EventKind)) return 'bad kind';
+  if (typeof cardId !== 'string' || !(kind === 'talk' ? TALK_RE : CARD_RE).test(cardId)) return 'bad cardId';
   const e: AnswerEvent = { id, deviceId, ts, cardId: cardId as AnswerEvent['cardId'], kind: kind as EventKind };
   if (grade !== undefined) {
     if (grade !== 1 && grade !== 2 && grade !== 3 && grade !== 4) return 'bad grade';

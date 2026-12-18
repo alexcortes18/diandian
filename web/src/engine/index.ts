@@ -2,10 +2,11 @@
 import { ContentPack, EMPTY_MANIFEST, loadContent } from './content';
 import { EngineDB, META } from './db';
 import { displaySupport, peeksInWindow, supportFor as tableSupport } from './ruby';
-import { buildPlan, createSession, forecast, LEARN_AHEAD_MS, type Core } from './session';
+import { buildPlan, createSession, forecast, LEARN_AHEAD_MS, studied, type Core } from './session';
 import {
   capForPeek,
   CARD_TYPES,
+  TALK_ID,
   formatInterval,
   outcomeGrade,
   SrsState,
@@ -33,7 +34,9 @@ import {
   type StatusResponse,
   type Support,
   type SyncResult,
+  type TalkId,
   type TodayPlan,
+  type Token,
   type Word,
   type WordState,
 } from './types';
@@ -64,6 +67,7 @@ export const DEFAULT_SETTINGS: Settings = {
   audioRate: 1,
   accessCode: null,
   onboarded: false,
+  name: null,
 };
 
 export const AUTO_SYNC_EVERY_MS = 5 * 60_000;
@@ -229,6 +233,9 @@ class EngineImpl implements Engine {
     if (!item.audio) return null;
     return this.pack ? this.pack.audioUrl(item) : null;
   }
+  tokenize(text: string): Token[] {
+    return this.pack ? this.pack.tokenize(text) : [{ t: text }];
+  }
 
   /* ───────────── plan and sessions ───────────── */
 
@@ -357,6 +364,25 @@ class EngineImpl implements Engine {
     };
   }
 
+  /* ───────────── talk ───────────── */
+
+  async recordTalk(chat: { chatId: string; scenario: string; messages: number; ms: number }): Promise<void> {
+    await this.init();
+    const cardId = `${chat.chatId}:talk` as TalkId;
+    if (!TALK_ID.test(cardId)) throw new Error('recordTalk: chatId must be 1–32 of A–Z a–z 0–9 _ -');
+    const now = this.opts.now();
+    await this.append({
+      id: this.nextId(now),
+      deviceId: this.deviceId,
+      ts: now,
+      cardId,
+      kind: 'talk',
+      ex: 'talk',
+      ms: Math.max(0, Math.round(chat.ms)),
+      data: { scenario: String(chat.scenario).slice(0, 40), messages: Math.max(0, Math.round(chat.messages)) },
+    });
+  }
+
   /* ───────────── progress ───────────── */
 
   async progress(): Promise<Progress> {
@@ -391,7 +417,7 @@ class EngineImpl implements Engine {
       faded,
       reviewsToday: stat?.answers ?? 0,
       minutesToday: Math.round((stat?.ms ?? 0) / 60_000),
-      week: weekDays(now).map((d) => (this.srs.days.get(d)?.answers ?? 0) > 0),
+      week: weekDays(now).map((d) => studied(this.srs.days.get(d))),
       forecast: forecast(this.core, now, 7),
       skills: {},
     };
@@ -592,6 +618,7 @@ function sanitizeSettings(s: Settings): Settings {
   out.aiEnabled = out.aiEnabled !== false;
   out.onboarded = !!out.onboarded;
   out.accessCode = typeof out.accessCode === 'string' && out.accessCode.trim() ? out.accessCode.trim() : null;
+  out.name = typeof out.name === 'string' && out.name.trim() ? out.name.trim().slice(0, 40) : null;
   return out;
 }
 

@@ -227,6 +227,11 @@ export function todaysLearningWords(core: Pick<Core, 'srs' | 'pack'>, now: numbe
 
 const REVIEW_TYPES: readonly CardType[] = ['recog', 'listen', 'cloze'];
 
+/** A day counts as studied with at least one answer or one finished chat. */
+export function studied(s: { answers: number; talks: number } | undefined): boolean {
+  return !!s && (s.answers > 0 || s.talks > 0);
+}
+
 export function buildPlan(core: Core): TodayPlan {
   const now = core.now();
   const day = studyDay(now);
@@ -290,7 +295,7 @@ export function buildPlan(core: Core): TodayPlan {
       title: 'Talk',
       minutes: Math.round(STEP_MINUTES.talk * scale),
       total: 1,
-      done: 0,
+      done: Math.min(1, stat?.talks ?? 0),
       status: 'later',
       available: talkOk,
       note: talkOk
@@ -319,7 +324,7 @@ export function buildPlan(core: Core): TodayPlan {
     steps,
     minutesPlanned: settings.dailyMinutes,
     minutesDone: Math.round((stat?.ms ?? 0) / 60_000),
-    week: weekDays(now).map((d) => (core.srs.days.get(d)?.answers ?? 0) > 0),
+    week: weekDays(now).map((d) => studied(core.srs.days.get(d))),
     due: dueNow,
     newLeft,
   };
@@ -694,6 +699,10 @@ export class SessionImpl implements Session {
       this.learning.push({ wordId, type, due: result.due });
     }
     return result;
+  }
+
+  skip(card: Card): void {
+    if (this.served && this.served.card.cardId === card.cardId) this.served = null;
   }
 
   finish(): SessionSummary {

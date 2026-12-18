@@ -142,7 +142,7 @@ svg { display: block; flex: none; }
 
 /* ───────────── reading support: pinyin under hanzi ───────────── */
 ruby { ruby-position: under; ruby-align: center; -webkit-ruby-position: after; }
-rt { font-family: var(--latin); font-size: .42em; font-weight: 500; line-height: 1.5; letter-spacing: 0; text-align: center; }
+rt { font-family: var(--latin); font-size: max(.42em, 10.5px); font-weight: 500; line-height: 1.5; letter-spacing: 0; text-align: center; padding: 0 .12em; }
 .r1 rt, .p1 { color: var(--t1); } .r2 rt, .p2 { color: var(--t2); } .r3 rt, .p3 { color: var(--t3); }
 .r4 rt, .p4 { color: var(--t4); } .r5 rt, .p5 { color: var(--t5); }
 
@@ -268,7 +268,7 @@ rt { font-family: var(--latin); font-size: .42em; font-weight: 500; line-height:
 .sec { margin-top: 26px; padding-top: 20px; border-top: 1px solid var(--line); }
 .sec .label { margin-bottom: 6px; }
 .ex + .ex { margin-top: 12px; }
-.ex .s { font-size: 20px; line-height: 2; }
+.ex .s { font-size: 22px; line-height: 2.2; }
 .ex .tr { font-size: 14px; color: var(--ink2); margin-top: -2px; }
 .ch { display: flex; align-items: center; gap: 16px; padding: 10px 0; }
 .ch .c { font-size: 28px; font-family: var(--cjk); width: 40px; flex: none; }
@@ -555,3 +555,7 @@ rt { font-family: var(--latin); font-size: .42em; font-weight: 500; line-height:
   .sheet { animation: fadeIn .18s ease; }
   .btn .spin, .splash .logo-word { animation: none; }
 }
+
+/* settings: name field */
+.name-in{border:none;background:transparent;font:inherit;color:var(--ink);text-align:right;min-width:0;width:50%;padding:6px 0;outline:none}
+.name-in::placeholder{color:var(--ink3)}

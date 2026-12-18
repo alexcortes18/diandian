@@ -17,7 +17,7 @@ export const scheduler = fsrs({ request_retention: RETENTION, enable_short_term:
 const W = scheduler.parameters.w;
 
 export const CARD_TYPES: readonly CardType[] = ['recog', 'listen', 'cloze', 'speak', 'recall', 'write'];
-const KINDS = new Set(['review', 'peek', 'seed', 'verify', 'suspend', 'unsuspend', 'reset']);
+const KINDS = new Set(['review', 'peek', 'seed', 'verify', 'suspend', 'unsuspend', 'reset', 'talk']);
 
 /** Seconds per item used when an answer has no measured time (CONTRACTS §3 estimates). */
 export const EST_MS: Record<string, number> = {
@@ -64,6 +64,8 @@ export interface DayStat {
   /** Answers other than intros and speaking. */
   reviews: number;
   speak: number;
+  /** Finished Talk chats. */
+  talks: number;
 }
 
 export function cmpEvents(a: AnswerEvent, b: AnswerEvent): number {
@@ -78,6 +80,10 @@ export function splitCardId(id: string): { wordId: string; type: CardType } | nu
   return { wordId: id.slice(0, i), type };
 }
 
+export const TALK_ID = /^[A-Za-z0-9_-]{1,32}:talk$/;
+/** A chat counts at most this long toward minutes. */
+export const MAX_TALK_MS = 30 * 60_000;
+
 export function isValidEvent(e: unknown): e is AnswerEvent {
   const x = e as AnswerEvent;
   return (
@@ -87,7 +93,7 @@ export function isValidEvent(e: unknown): e is AnswerEvent {
     typeof x.ts === 'number' &&
     Number.isFinite(x.ts) &&
     typeof x.cardId === 'string' &&
-    splitCardId(x.cardId) !== null &&
+    (x.kind === 'talk' ? TALK_ID.test(x.cardId) : splitCardId(x.cardId) !== null) &&
     KINDS.has(x.kind)
   );
 }
@@ -184,7 +190,7 @@ export class SrsState {
   dayStat(day: string): DayStat {
     let s = this.days.get(day);
     if (!s) {
-      s = { answers: 0, ms: 0, intros: 0, introsKnown: 0, reviews: 0, speak: 0 };
+      s = { answers: 0, ms: 0, intros: 0, introsKnown: 0, reviews: 0, speak: 0, talks: 0 };
       this.days.set(day, s);
     }
     return s;
@@ -216,6 +222,12 @@ export class SrsState {
   }
 
   private apply(e: AnswerEvent): void {
+    if (e.kind === 'talk') {
+      const s = this.dayStat(this.dayCache.get(e.ts));
+      s.talks++;
+      s.ms += Math.min(Math.max(0, e.ms ?? 0), MAX_TALK_MS);
+      return;
+    }
     const parts = splitCardId(e.cardId)!;
     const { wordId, type } = parts;
     const id = e.cardId as CardId;

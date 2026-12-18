@@ -3,7 +3,7 @@
 import { SCENARIOS } from '../../api/_scenarios';
 import type { PlanStep, Progress, Scenario, TodayPlan } from '../engine/types';
 import { Button, PlanStepRow, ProgressBar } from '../ui/components';
-import { useEngineQuery } from '../ui/engine-context';
+import { useEngineQuery, useSettings } from '../ui/engine-context';
 import { greeting, longDate } from '../ui/format';
 import { useMedia, WIDE } from '../ui/media';
 import { navigate, stepHash } from '../ui/router';
@@ -50,6 +50,7 @@ export function TodayScreen() {
 function TodayPage({ plan, progress, scenario, now, onOpen }: {
   plan: TodayPlan; progress?: Progress; scenario?: Scenario; now?: PlanStep; onOpen: (s: PlanStep) => void;
 }) {
+  const settings = useSettings();
   const d = new Date();
   const dow = (d.getDay() + 6) % 7;
   const skills = progress?.skills ?? {};
@@ -66,9 +67,9 @@ function TodayPage({ plan, progress, scenario, now, onOpen }: {
       <header className="page-head">
         <div>
           <div className="d">{longDate(d)}</div>
-          <h1 className="h1 zh">{greeting(d)}，Alex</h1>
+          <h1 className="h1 zh">{greeting(d)}{settings.name ? `，${settings.name}` : ''}</h1>
         </div>
-        <a href="#/settings" className="avatar press" aria-label="Settings" onClick={(e) => { e.preventDefault(); navigate('#/settings'); }}>A</a>
+        <a href="#/settings" className="avatar press" aria-label="Settings" onClick={(e) => { e.preventDefault(); navigate('#/settings'); }}>{settings.name ? [...settings.name][0].toUpperCase() : '點'}</a>
       </header>
 
       <div className="today-card">

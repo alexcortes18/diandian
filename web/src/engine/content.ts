@@ -1,6 +1,6 @@
 // Content pack: load from /content/, keep the last good pack in IndexedDB, index it for lookups.
 import type { EngineDB, PackRow } from './db';
-import type { CharInfo, LevelIndex, Manifest, Sentence, Word } from './types';
+import type { CharInfo, LevelIndex, Manifest, Sentence, Token, Tone, Word } from './types';
 
 export interface PackData {
   manifest: Manifest;
@@ -21,6 +21,17 @@ export function tonelessPinyin(s: string): string {
     .replace(/[\s'’·\-0-9]/g, '');
 }
 
+/** Tone of one pinyin syllable from its mark: "mā" → 1 … "ma" → 5; "" → 0. */
+export function toneOf(syl: string): Tone {
+  if (!syl) return 0;
+  const d = syl.normalize('NFD');
+  if (d.includes('\u0304')) return 1;
+  if (d.includes('\u0301')) return 2;
+  if (d.includes('\u030C') || d.includes('\u0306')) return 3;
+  if (d.includes('\u0300')) return 4;
+  return 5;
+}
+
 /** A loaded pack with indices. Every lookup is synchronous. */
 export class ContentPack {
   readonly manifest: Manifest;
@@ -32,6 +43,9 @@ export class ContentPack {
   private readonly byForm = new Map<string, Word[]>();
   private readonly pinyinKey = new Map<string, string>();
   private readonly meaningKey = new Map<string, string[]>();
+  /** Character → most common reading (first listed in chars.json). */
+  private readonly charSyl = new Map<string, string>();
+  private maxFormLen = 1;
   /** Word ids in frontier order: level, then topic (in order of first appearance), then list order. */
   readonly frontierOrder: string[];
   /** Position of each word in the list (for stable ordering). */
@@ -54,6 +68,8 @@ export class ContentPack {
       this.meaningKey.set(w.id, (w.meanings ?? []).map((m) => m.toLowerCase()));
     });
     for (const s of data.sentences) this.sentById.set(s.id, s);
+    for (const c of data.chars ?? []) if (c.syl?.length) this.charSyl.set(c.c, c.syl[0]);
+    for (const f of this.byForm.keys()) this.maxFormLen = Math.max(this.maxFormLen, [...f].length);
 
     const topicRank = new Map<string, number>();
     for (const w of data.words) if (w.topic && !topicRank.has(w.topic)) topicRank.set(w.topic, topicRank.size);
@@ -103,6 +119,47 @@ export class ContentPack {
     if (!item.audio) return null;
     const kind = 'tokens' in item ? 's' : 'w';
     return `${this.manifest.audioBase}${kind}/${item.id}.m4a`;
+  }
+
+  /** Free text → tokens: list words by longest match (lowest level wins on ties), other Han characters
+   *  with their most common reading, everything else (punctuation, Latin, spaces) as plain runs. */
+  tokenize(text: string): Token[] {
+    const cps = [...text];
+    const out: Token[] = [];
+    let plain = '';
+    const flush = () => {
+      if (plain) out.push({ t: plain });
+      plain = '';
+    };
+    for (let i = 0; i < cps.length; ) {
+      if (!HAN.test(cps[i])) {
+        plain += cps[i++];
+        continue;
+      }
+      let hit: Word | undefined;
+      let len = 0;
+      for (let n = Math.min(this.maxFormLen, cps.length - i); n >= 1 && !hit; n--) {
+        const ws = this.byForm.get(cps.slice(i, i + n).join(''));
+        if (ws?.length) {
+          hit = ws.reduce((a, b) => (b.level < a.level ? b : a));
+          len = n;
+        }
+      }
+      flush();
+      if (hit) {
+        const t = cps.slice(i, i + len).join('');
+        const same = t === hit.hanzi && hit.syl.length === len;
+        const syl = same ? hit.syl : cps.slice(i, i + len).map((c) => this.charSyl.get(c) ?? '');
+        out.push({ t, w: hit.id, syl, tones: same ? hit.tones : syl.map(toneOf) });
+        i += len;
+      } else {
+        const s = this.charSyl.get(cps[i]) ?? '';
+        out.push({ t: cps[i], syl: [s], tones: [toneOf(s)] });
+        i++;
+      }
+    }
+    flush();
+    return out;
   }
 
   /** Search by hanzi, toneless pinyin, or English. Best matches first, at most `limit`. */

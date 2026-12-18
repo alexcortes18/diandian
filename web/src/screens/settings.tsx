@@ -62,6 +62,10 @@ export function SettingsScreen() {
       <TopBar title="Settings" fallback="#/today" back={mac ? 'none' : 'back'} right={<span className="spacer" />} />
 
       <div className="grp"><div className="label">Study</div>
+        <label className="r"><span>Your name</span>
+          <input className="name-in" defaultValue={s.name ?? ''} placeholder="Optional" aria-label="Your name" maxLength={40}
+            autoComplete="given-name" onBlur={(e) => void set({ name: e.target.value })} onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()} />
+        </label>
         <Select label="Daily time" value={s.dailyMinutes} unit="min" options={[15, 20, 30, 45, 60, 90, 120]} onChange={(v) => set({ dailyMinutes: v })} />
         <Select label="New words per day" value={s.newPerDay} options={[0, 5, 10, 15, 20, 25, 30, 40]} onChange={(v) => set({ newPerDay: v })} />
       </div>

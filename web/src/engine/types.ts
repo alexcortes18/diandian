@@ -123,6 +123,8 @@ export interface CharInfo {
 export type CardType = 'recog' | 'listen' | 'cloze' | 'speak' | 'recall' | 'write';
 /** `${wordId}:${CardType}`, e.g. "w00012:recog". */
 export type CardId = `${string}:${CardType}`;
+/** `${chatId}:talk` (chatId: 1–32 of A–Z a–z 0–9 _ -). Only for kind 'talk'. */
+export type TalkId = `${string}:talk`;
 export type Grade = 1 | 2 | 3 | 4; // Again · Hard · Good · Easy
 
 export type EventKind =
@@ -132,7 +134,8 @@ export type EventKind =
   | 'verify'    // first check of a seeded card (data: { known: boolean })
   | 'suspend'
   | 'unsuspend'
-  | 'reset';    // forget the card (back to New)
+  | 'reset'     // forget the card (back to New)
+  | 'talk';     // a finished Talk chat: cardId `${chatId}:talk`, data { scenario, messages }
 
 export type Exercise = 'intro' | 'flip' | 'cloze' | 'listen' | 'speak' | 'write' | 'verify' | 'placement' | 'talk';
 
@@ -146,7 +149,7 @@ export interface AnswerEvent {
   deviceId: string;
   /** Milliseconds since epoch, device clock. */
   ts: number;
-  cardId: CardId;
+  cardId: CardId | TalkId;
   kind: EventKind;
   /** kind 'review' only: the final grade (already capped at Hard if peeked). */
   grade?: Grade;
@@ -190,6 +193,8 @@ export interface Settings {
   accessCode: string | null;
   /** First run finished (Welcome done). */
   onboarded: boolean;
+  /** How the app greets you ("Good morning, Alex"). Default null = no name. */
+  name: string | null;
 }
 
 export type StepId = 'review' | 'new' | 'speaking' | 'talk';
@@ -280,6 +285,8 @@ export interface Session {
   /** Next card, or null when the session is finished. */
   next(): Promise<Card | null>;
   answer(card: Card, outcome: Outcome): Promise<GradeResult>;
+  /** Moves past the served card without grading it (e.g. speaking without a speech key). The card stays due. */
+  skip(card: Card): void;
   /** Ends early or at the end; writes nothing extra. */
   finish(): SessionSummary;
 }
@@ -341,6 +348,9 @@ export interface Engine {
   /** Simple search by hanzi, pinyin without tones, or English. At most 50. */
   search(q: string): Word[];
   audioUrl(item: Word | Sentence): string | null;
+  /** Splits free text (e.g. a Talk reply) into tokens: list words by longest match, other Han characters
+   *  with their most common reading from chars.json, punctuation as plain tokens. */
+  tokenize(text: string): Token[];
 
   // daily plan and sessions
   today(): Promise<TodayPlan>;
@@ -353,6 +363,9 @@ export interface Engine {
   wordState(wordId: string): WordState;
 
   progress(): Promise<Progress>;
+
+  /** Records a finished Talk chat (marks the Talk step done; counts its minutes). */
+  recordTalk(chat: { chatId: string; scenario: string; messages: number; ms: number }): Promise<void>;
 
   settings(): Settings;
   setSettings(patch: Partial<Settings>): Promise<void>;

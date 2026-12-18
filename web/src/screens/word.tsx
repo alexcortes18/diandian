@@ -34,7 +34,8 @@ function WordBody({ word, state }: { word: Word; state: WordState | null }) {
     return [...word.hanzi].flatMap((c, i) => {
       if (seen.has(c) || !word.syl[i]) return [];
       seen.add(c);
-      const others = engine.search(c).filter((w) => w.id !== word.id && w.hanzi.includes(c)).slice(0, 3);
+      const shown = new Set([word.hanzi]);
+      const others = engine.search(c).filter((w) => w.hanzi.includes(c) && !shown.has(w.hanzi) && !!shown.add(w.hanzi)).slice(0, 3);
       return [{ c, syl: word.syl[i], tone: word.tones[i], others }];
     });
   }, [engine, word]);

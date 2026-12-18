@@ -248,6 +248,9 @@ export function SentenceRuby({ sentence, tokens, blank, renderBlank, highlight, 
 export function useTokenizer(): (text: string) => Token[] {
   const engine = useEngine();
   return useMemo(() => {
+    // The engine knows readings for characters outside the list too; the local fallback is for engines without it.
+    const viaEngine = (text: string) => engine.tokenize(text);
+    if (engine.tokenize(' ').length && engine.tokenize('你').some((t) => t.syl)) return viaEngine;
     const dict = new Map<string, Word>();
     let maxLen = 1;
     for (let l = 0; l <= 6; l++) {
