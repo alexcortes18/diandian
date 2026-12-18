@@ -51,6 +51,7 @@ Type: `AnswerEvent`. Append-only; never edited, never deleted.
 - Card id = `${wordId}:${type}`. A card exists once its first event exists.
 - `deviceId`: random, made on first run, stored on the device, never synced as a setting.
 - **Study day** starts at 04:00 local time.
+- **Talk:** a finished chat (≥ 3 learner messages) is one `talk` event with `cardId` `${chatId}:talk` (chatId ≤ 32 of `A–Z a–z 0–9 _ -`) and `data {scenario, messages}`. It completes the Talk step and counts its minutes (capped at 30). Added after Wave 1.
 - **Peek:** a `peek` event on the word's recog card. If a word was peeked since its last review, the next review of any of its cards is capped at Hard (2) and marked `peeked: true`.
 
 ## 3. Learning rules (B implements, C shows)
@@ -78,7 +79,7 @@ After a review, the word's other card types wait until the next study day (sibli
 | `speak` | score < 60 or tones < 0.5 | < 75 or tones < 0.8 | < 90 | ≥ 90 and all tones right |
 | `verify` | no → back to Learning | | yes (verified) | |
 
-Then the peek cap (§2). "I know it" words do not count toward `newPerDay`; at most `3 × newPerDay` intros per day.
+Then the peek cap (§2). A card the learner moves past without an answer (e.g. Speaking without the speech key) is skipped with `Session.skip(card)` and stays due. "I know it" words do not count toward `newPerDay`; at most `3 × newPerDay` intros per day.
 
 **Reading support (fading pinyin),** from the recog card, first match wins:
 
