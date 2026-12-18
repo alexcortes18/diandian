@@ -1686,6 +1686,132 @@ def simplified_only_chars(tocfl_chars: set[str] | None = None) -> set[str]:
 
 
 IDC = set('⿰⿱⿲⿳⿴⿵⿶⿷⿸⿹⿺⿻？')
+CHAR_MEANINGS = 3
+VARIANT_OF = re.compile(r'(?:old |archaic )?variant of ([^\[|]+)(?:\|[^\[]+)?\[([^\]]+)\]')
+
+
+LITERARY = re.compile(r'^\((literary|old|archaic|classical|formal)\)\s*', re.I)
+USED_IN = re.compile(r'used in ([^\[|,]+)')
+
+
+def _char_glosses(glosses: list[str]) -> tuple[list[str], list[str]]:
+    """CC-CEDICT glosses of one character entry → (plain senses, odd senses shown only after them):
+    literary/old/dialect senses, 'opposite: …', bare digits. A leading '(math.)' / '(after a number)' note is
+    dropped; a long gloss is cut to its head ('aspect particle indicating action')."""
+    main: list[str] = []
+    late: list[str] = []
+    for g in glosses:
+        g = re.sub(r'\s*\((Taiwan|also) pr\. \[[^\]]*\]\)', '', g.strip())
+        if g.startswith('(') and g.endswith(')') and g.count('(') == 1:
+            g = g[1:-1].strip()  # '(prefix indicating ordinal number, as in 第六 "sixth")'
+        if ': ' in g and not HAN_RE.search(g):
+            head, tail = g.split(': ', 1)
+            items = split_top(tail, ',')
+            # '… greater than 1: some, a few, several' → the list; 'structural particle: used after …' → the head
+            g = '; '.join(items) if all(len(x) <= 16 for x in items) else head
+        lit = bool(LITERARY.match(g))
+        g = LITERARY.sub('', g)
+        for part in split_top(g, ';'):
+            odd = lit
+            m = re.match(r'^\(([^()]*)\)\s*(\S.*)$', part)
+            if m:
+                note = m.group(1).lower()
+                odd = odd or 'dialect' in note or bool(LITERARY.match(f'({note})')) or note.startswith('opposite')
+                part = m.group(2)
+            if re.match(r'^(opposite|antonym)\b', part, re.I):
+                continue
+            got = cedict_glosses([part], cap=8)
+            if not got and len(part) > 40 and not DROP_GLOSS.match(part) and not HAN_RE.search(part):
+                head = part[:40].rsplit(' ', 1)[0]
+                while head and DANGLING.search(head):
+                    head = DANGLING.sub('', head).strip(' ;,.:')
+                got = [head] if head else []
+            for x in got:
+                if len(x) > 24 and x.endswith(')') and '(' in x and not x.startswith('('):
+                    x = x[:x.rindex('(')].strip()  # 'to be (followed by substantives only)' → 'to be'
+                if not x or re.fullmatch(r'[\d.,]+', x):
+                    continue
+                (late if odd or x.startswith('(') or len(x) > 32 else main).append(x)
+    return main, late
+
+
+def char_meanings(c: str, readings: list[str], cedict: dict | None = None,
+                  word_gloss=None) -> list[str]:
+    """At most 3 short English glosses for a character on its own, from CC-CEDICT single-character entries.
+    Prefers the entry whose reading (or 'Taiwan pr.') matches the character's TOCFL readings, in their order;
+    then the same syllable with another tone; then any reading. Common senses before proper-noun lines and
+    before literary/odd senses; surname-only senses only when nothing else is left. 'variant of X[py]' lines
+    borrow X's glosses. A bound character ('used in 垃圾') becomes 'in 垃圾 (garbage)' via `word_gloss`."""
+    cedict = Ctx.cedict if cedict is None else cedict
+    want = []
+    for s in readings:
+        try:
+            b, t = split_tone(s)
+        except ValueError:
+            continue
+        if b and b != 'r':
+            want.append(num(b, t))
+    bare = [re.sub(r'\d', '', x) for x in want]
+
+    def rank_of(sy: tuple, tw: tuple | None) -> int:
+        r = sy[0]
+        if r in want:
+            return want.index(r)
+        if tw and len(tw) == 1 and tw[0] in want:
+            return want.index(tw[0])
+        if re.sub(r'\d', '', r) in bare:
+            return 10
+        return 20
+
+    cands = []
+    bound: list[tuple[int, str]] = []
+    for sy, glosses, proper, tw in cedict.get(c, []):
+        if len(sy) != 1:
+            continue
+        rk = rank_of(sy, tw)
+        main, late = _char_glosses(glosses)
+        if not main and not late:  # 'variant of X[py]' → X's glosses with that reading
+            for gl in glosses:
+                mv = VARIANT_OF.match(gl.strip())
+                if not mv or len(mv.group(1)) != 1:
+                    continue
+                tsy = tuple(x.lower().replace('u:', 'v') for x in mv.group(2).split())
+                for sy3, gl3, pr3, _tw3 in cedict.get(mv.group(1), []):
+                    if sy3 == tsy and not pr3:
+                        m3, l3 = _char_glosses(gl3)
+                        main += m3
+                        late += l3
+        if main or late:
+            cands.append((rk, int(proper), main, late))
+        for gl in glosses:
+            mu = USED_IN.match(gl.strip())
+            if mu and c in mu.group(1):
+                bound.append((rk, mu.group(1).strip()))
+    if cands:
+        cands.sort(key=lambda x: x[:2])
+        best = cands[0][:2]
+        out: list[str] = []
+        for part in (2, 3):
+            for cd in cands:
+                if cd[:2] != best:
+                    continue
+                for x in cd[part]:
+                    if x.lower() not in [y.lower() for y in out]:
+                        out.append(x)
+        return out[:CHAR_MEANINGS]
+    # a bound character: name the word it lives in
+    if word_gloss:
+        words = [w for _, w in sorted(bound)] + [None]
+        for w in words:
+            hit = word_gloss(c, w)
+            if hit:
+                return [f'in {hit[0]} ({hit[1]})' if hit[1] else f'in {hit[0]}']
+    # nothing but surname senses: keep 'surname X' rather than nothing
+    for sy, glosses, proper, tw in cedict.get(c, []):
+        for gl in glosses:
+            if SURNAME.match(gl.strip()):
+                return [gl.strip()[:32]]
+    return []
 
 
 def build_chars(entries: list[Entry], R):
@@ -1703,6 +1829,21 @@ def build_chars(entries: list[Entry], R):
                     s = mark(b, t)
                     if s not in d['syl']:
                         d['syl'].append(s)
+    by_form = {}
+    for e in sorted(entries, key=lambda e: (e.level, e.order)):
+        for f in [e.hanzi, *e.forms]:
+            by_form.setdefault(f, e)
+
+    def word_gloss(c: str, w: str | None):
+        """(word, first meaning) for the list word `w`, or for the first list word containing `c`."""
+        if w:
+            e = by_form.get(w)
+            return (w, e.meanings[0] if e and e.meanings else '') if e or HAN_RE.search(w) else None
+        for f, e in by_form.items():
+            if c in f and len(f) > 1 and e.meanings:
+                return (f, e.meanings[0])
+        return None
+
     missing_mmah = []
     for c, d in info.items():
         m = mmah.get(c)
@@ -1716,9 +1857,14 @@ def build_chars(entries: list[Entry], R):
             missing_mmah.append(c)
         if c in strokes:
             d['strokes'] = strokes[c]
+        g = char_meanings(c, d['syl'], word_gloss=word_gloss)
+        if g:
+            d['meanings'] = g
     R['chars_missing_mmah'] = missing_mmah
+    R['chars_meanings'] = (sum(1 for d in info.values() if d.get('meanings')), len(info),
+                           [c for c, d in info.items() if not d.get('meanings')])
     out = sorted(info.values(), key=lambda d: (d['firstLevel'], min((e.order for e in entries if d['c'] in e.hanzi), default=10**9), d['c']))
-    keyorder = ['c', 'syl', 'radical', 'parts', 'strokes', 'firstLevel']
+    keyorder = ['c', 'syl', 'radical', 'parts', 'strokes', 'firstLevel', 'meanings']
     return [{k: d[k] for k in keyorder if k in d} for d in out]
 
 
@@ -2148,6 +2294,9 @@ def write_report(entries, words, sentences, chars, manifest, R):
     w('\n## Characters\n')
     w(f"{len(chars)} characters. Missing in Make Me a Hanzi: {''.join(R['chars_missing_mmah']) or 'none'}. "
       f"With stroke count (Unihan kTotalStrokes, Traditional value): {sum(1 for c in chars if 'strokes' in c)}.\n")
+    cm_n, cm_all, cm_missing = R['chars_meanings']
+    w(f"Character meanings (CC-CEDICT single-character entries, TOCFL reading first, ≤ {CHAR_MEANINGS}): "
+      f"{cm_n} of {cm_all} ({100 * cm_n / max(1, cm_all):.1f}%). Without: {''.join(cm_missing) or 'none'}.\n")
     w('## Audio (macOS voice Meijia, mono AAC 22.05 kHz; words 32 kb/s, sentences 24 kb/s)\n')
     na, sa = dir_size(OUT / 'audio')
     wa = sum(1 for e in entries if e.audio)
