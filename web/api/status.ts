@@ -1,21 +1,30 @@
-// Step 0 stub: checks the access code. Agent D replaces this with the full version.
-import { timingSafeEqual } from 'node:crypto';
+// GET /api/status → checks the access code and reports what's configured (StatusResponse).
+import type { BudgetInfo, StatusResponse } from '../src/engine/types.js';
+import { aiEnabled, speechConfig, talkKeys, version } from './_config.js';
+import { readBudget } from './_budget.js';
+import { handle, ok, requireAccess } from './_guard.js';
+import { getStore } from './_store.js';
 
-function codeOk(request: Request): boolean {
-  const expected = process.env.ACCESS_CODE ?? '';
-  const given = request.headers.get('x-access-code') ?? '';
-  if (!expected || given.length !== expected.length) return false;
-  return timingSafeEqual(Buffer.from(given), Buffer.from(expected));
-}
-
-export async function GET(request: Request): Promise<Response> {
-  if (!codeOk(request)) {
-    return Response.json({ error: { code: 'unauthorized', message: 'Missing or wrong access code.' } }, { status: 401 });
-  }
-  return Response.json({
-    ok: true,
-    version: process.env.VERCEL_GIT_COMMIT_SHA ?? 'stub',
-    configured: { sync: false, speech: false, talk: false },
-    budget: null,
+export function GET(request: Request): Promise<Response> {
+  return handle(async () => {
+    requireAccess(request);
+    const store = getStore();
+    const keys = talkKeys();
+    let budget: BudgetInfo | null = null;
+    if (store && keys) {
+      // One read. If the store is down, report no budget rather than failing the status call.
+      budget = await readBudget(store, Date.now()).catch(() => null);
+    }
+    const body: StatusResponse = {
+      ok: true,
+      version: version(),
+      configured: {
+        sync: store !== null,
+        speech: store !== null && speechConfig() !== null,
+        talk: store !== null && keys !== null && aiEnabled(),
+      },
+      budget,
+    };
+    return ok(body);
   });
 }

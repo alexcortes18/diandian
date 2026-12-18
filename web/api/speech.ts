@@ -1,0 +1,174 @@
+// POST /api/speech?mode=score&ref=…  → SpeechScore (Azure pronunciation assessment)
+// POST /api/speech?mode=stt          → SpeechText
+// Body: WAV, 16 kHz mono 16-bit PCM, ≤ 15 s. Azure Speech short-audio REST, language zh-TW.
+import type { SpeechScore, SpeechText } from '../src/engine/types.js';
+import { speechConfig, type SpeechConfig } from './_config.js';
+import { BODY_LIMITS, HttpError, handle, ok, readBodyLimited, requireAccess, windowRules } from './_guard.js';
+import { retryOnce, UpstreamStatusError } from './_retry.js';
+import { getStore, type Store } from './_store.js';
+
+export const MAX_SECONDS = 15;
+export const SPEECH_PER_DAY = 300;
+export const SPEECH_PER_MIN = 20;
+const TIMEOUT_MS = 10_000;
+
+export interface WavInfo {
+  sampleRate: number;
+  channels: number;
+  bits: number;
+  dataBytes: number;
+  seconds: number;
+}
+
+/** Reads a RIFF/WAVE header; null when it isn't a PCM WAV. */
+export function parseWav(b: Uint8Array): WavInfo | null {
+  if (b.byteLength < 44) return null;
+  const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const tag = (o: number) => String.fromCharCode(b[o], b[o + 1], b[o + 2], b[o + 3]);
+  if (tag(0) !== 'RIFF' || tag(8) !== 'WAVE') return null;
+  let off = 12;
+  let fmt: { format: number; channels: number; rate: number; bits: number } | null = null;
+  while (off + 8 <= b.byteLength) {
+    const id = tag(off);
+    const size = v.getUint32(off + 4, true);
+    const body = off + 8;
+    if (id === 'fmt ' && body + 16 <= b.byteLength) {
+      fmt = { format: v.getUint16(body, true), channels: v.getUint16(body + 2, true), rate: v.getUint32(body + 4, true), bits: v.getUint16(body + 14, true) };
+    } else if (id === 'data') {
+      if (!fmt || fmt.format !== 1) return null;
+      const dataBytes = Math.min(size, b.byteLength - body);
+      const bytesPerSec = fmt.rate * fmt.channels * (fmt.bits / 8);
+      return { sampleRate: fmt.rate, channels: fmt.channels, bits: fmt.bits, dataBytes, seconds: bytesPerSec ? dataBytes / bytesPerSec : 0 };
+    }
+    off = body + size + (size % 2);
+  }
+  return null;
+}
+
+export function speechUrl(region: string): string {
+  return `https://${region}.stt.speech.microsoft.com/speech/recognition/conversation/cognitiveservices/v1?language=zh-TW&format=detailed`;
+}
+
+export function pronunciationHeader(ref: string): string {
+  const params = {
+    ReferenceText: ref,
+    GradingSystem: 'HundredMark',
+    Granularity: 'Word',
+    Dimension: 'Comprehensive',
+    EnableMiscue: 'True',
+  };
+  return Buffer.from(JSON.stringify(params), 'utf8').toString('base64');
+}
+
+type Num = number | undefined;
+interface AzureWord {
+  Word?: string;
+  AccuracyScore?: Num;
+  ErrorType?: string;
+  PronunciationAssessment?: { AccuracyScore?: Num; ErrorType?: string };
+}
+interface AzureNBest {
+  Confidence?: Num;
+  Display?: string;
+  AccuracyScore?: Num;
+  FluencyScore?: Num;
+  CompletenessScore?: Num;
+  PronScore?: Num;
+  PronunciationAssessment?: { AccuracyScore?: Num; FluencyScore?: Num; CompletenessScore?: Num; PronScore?: Num };
+  Words?: AzureWord[];
+}
+export interface AzureResult {
+  RecognitionStatus?: string;
+  DisplayText?: string;
+  NBest?: AzureNBest[];
+}
+
+const n = (x: Num) => (typeof x === 'number' && Number.isFinite(x) ? Math.round(x * 10) / 10 : 0);
+const ERRORS = ['None', 'Omission', 'Insertion', 'Mispronunciation'] as const;
+
+/** Azure detailed result → SpeechScore. Handles scores on NBest[0] or nested under PronunciationAssessment. */
+export function mapScore(r: AzureResult): SpeechScore {
+  const nb = r.RecognitionStatus === 'Success' ? r.NBest?.[0] : undefined;
+  const pa = nb?.PronunciationAssessment ?? nb;
+  return {
+    mode: 'score',
+    recognized: nb ? (r.DisplayText ?? nb.Display ?? '') : '',
+    accuracy: n(pa?.AccuracyScore),
+    fluency: n(pa?.FluencyScore),
+    completeness: n(pa?.CompletenessScore),
+    pron: n(pa?.PronScore),
+    words: (nb?.Words ?? []).map((w) => {
+      const e = w.PronunciationAssessment?.ErrorType ?? w.ErrorType ?? 'None';
+      return {
+        text: w.Word ?? '',
+        accuracy: n(w.PronunciationAssessment?.AccuracyScore ?? w.AccuracyScore),
+        error: (ERRORS as readonly string[]).includes(e) ? (e as SpeechScore['words'][number]['error']) : 'None',
+      };
+    }),
+  };
+}
+
+export function mapText(r: AzureResult): SpeechText {
+  const nb = r.RecognitionStatus === 'Success' ? r.NBest?.[0] : undefined;
+  return { mode: 'stt', text: nb ? (r.DisplayText ?? nb.Display ?? '') : '', confidence: nb ? Math.round((nb.Confidence ?? 0) * 1000) / 1000 : 0 };
+}
+
+export interface SpeechDeps {
+  store: Store | null;
+  config: SpeechConfig | null;
+  fetch: typeof fetch;
+  now: number;
+}
+
+export async function handleSpeech(request: Request, deps: SpeechDeps): Promise<Response> {
+  requireAccess(request);
+  const wav = await readBodyLimited(request, BODY_LIMITS.speech);
+  const info = parseWav(wav);
+  if (info && info.seconds > MAX_SECONDS + 0.05) throw new HttpError('too-large', `Audio over ${MAX_SECONDS} s.`);
+  if (!deps.config || !deps.store) throw new HttpError('not-configured', 'Scores need the speech key.');
+
+  const url = new URL(request.url);
+  const mode = url.searchParams.get('mode');
+  const ref = (url.searchParams.get('ref') ?? '').trim();
+  if (mode !== 'score' && mode !== 'stt') throw new HttpError('bad-request', 'mode must be score or stt.');
+  if (mode === 'score' && (!ref || ref.length > 200)) throw new HttpError('bad-request', 'ref (1–200 characters) is required for mode=score.');
+  if (!info || info.sampleRate !== 16000 || info.channels !== 1 || info.bits !== 16) {
+    throw new HttpError('bad-request', 'Audio must be WAV, 16 kHz mono 16-bit PCM.');
+  }
+  if (info.dataBytes < 3200) throw new HttpError('bad-request', 'Audio is shorter than 0.1 s.');
+
+  const rules = windowRules('speech', deps.now, SPEECH_PER_MIN, SPEECH_PER_DAY);
+  const failed = await deps.store.admit(rules);
+  if (failed !== null) throw new HttpError('limit', rules[failed].message);
+
+  const headers: Record<string, string> = {
+    'Ocp-Apim-Subscription-Key': deps.config.key,
+    'Content-Type': 'audio/wav; codecs=audio/pcm; samplerate=16000',
+    Accept: 'application/json',
+  };
+  if (mode === 'score') headers['Pronunciation-Assessment'] = pronunciationHeader(ref);
+
+  let result: AzureResult;
+  try {
+    result = await retryOnce(async () => {
+      const res = await deps.fetch(speechUrl(deps.config!.region), {
+        method: 'POST',
+        headers,
+        body: wav,
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      });
+      if (!res.ok) throw new UpstreamStatusError(res.status);
+      const json = (await res.json()) as AzureResult;
+      if (json.RecognitionStatus === 'Error') throw new UpstreamStatusError(500);
+      return json;
+    });
+  } catch (err) {
+    const status = err instanceof UpstreamStatusError ? ` (HTTP ${err.status})` : '';
+    throw new HttpError('upstream', `Speech service failed${status}.`);
+  }
+  return ok(mode === 'score' ? mapScore(result) : mapText(result));
+}
+
+export function POST(request: Request): Promise<Response> {
+  return handle(() => handleSpeech(request, { store: getStore(), config: speechConfig(), fetch, now: Date.now() }));
+}

@@ -19,7 +19,7 @@ Design source of truth: `../App Design/` (Design-Book.html, `mockups/src/*.html`
 - **No git commits, no deploys.** The orchestrator commits and deploys.
 - **No secrets** in code, tests, logs or reports. Keys live only in Vercel environment variables.
 - Run `npm run typecheck` and `npm test` in `web/` before you finish; both must pass for your files.
-- Tests sit next to the code: `foo.ts` → `foo.test.ts`. Vitest; default environment is `node`; React tests start with `// @vitest-environment jsdom`; IndexedDB tests `import 'fake-indexeddb/auto'`.
+- Tests sit next to the code: `foo.ts` → `foo.test.ts`. **In `web/api/` tests must be named `_foo.test.ts`** (Vercel turns every non-underscore file in `api/` into an endpoint). Vitest; default environment is `node`; React tests start with `// @vitest-environment jsdom`; IndexedDB tests `import 'fake-indexeddb/auto'`.
 - `web/src/fixtures/pack/` is a 15-word sample pack in the real format. Use it in tests and while the real pack isn't ready. A copy sits in `web/public/content/` until A writes the real pack there.
 
 ## 1. Content pack (A writes, B loads, C shows)
@@ -112,11 +112,11 @@ Every request carries `X-Access-Code`. Order of checks in every handler (`_guard
 | Endpoint | Request | Response | Notes |
 |---|---|---|---|
 | `GET /api/status` | – | `StatusResponse` | Also how the app checks an access code. |
-| `POST /api/sync` | `SyncRequest` | `SyncResponse` | Stores events append-only. Must fit the free tier (see below). |
+| `POST /api/sync` | `SyncRequest` | `SyncResponse` | Stores events append-only in Upstash Redis (free plan, via the Vercel Marketplace). Blob's Hobby limit of 2,000 writes/month was too tight. |
 | `POST /api/speech?mode=score&ref=…` / `?mode=stt` | WAV body | `SpeechScore` / `SpeechText` | Azure Speech short-audio REST, `zh-TW`, pronunciation assessment. ≤ 15 s, ≤ 300 calls/day. |
 | `POST /api/talk` | `TalkRequest` | `TalkResponse` | Claude Haiku 5.5 on Azure Foundry. Guardrails below. |
 
-Environment variables (Vercel, encrypted): `ACCESS_CODE` (set), `AZURE_SPEECH_KEY`, `AZURE_SPEECH_REGION`, `AZURE_FOUNDRY_RESOURCE`, `AZURE_FOUNDRY_API_KEY`, `AZURE_FOUNDRY_MODEL` (deployment name), `AI_CAP_USD` (default 2), `AI_ENABLED` (default true), plus whatever the sync store needs. Missing key → that endpoint answers 503 `not-configured`, and `/api/status` reports it.
+Environment variables (Vercel, encrypted): `ACCESS_CODE` (set), `AZURE_SPEECH_KEY`, `AZURE_SPEECH_REGION`, `AZURE_FOUNDRY_RESOURCE`, `AZURE_FOUNDRY_API_KEY`, `AZURE_FOUNDRY_MODEL` (deployment name), `AI_CAP_USD` (default 2), `AI_ENABLED` (default true), plus the Redis REST vars the Upstash integration adds (`KV_REST_API_URL`, `KV_REST_API_TOKEN`). Sync, Speech and Talk need Redis for the log, the daily limits and the cap; without it they answer 503. Missing key → that endpoint answers 503 `not-configured`, and `/api/status` reports it.
 
 **Talk guardrails (approved by Alex, all required):**
 - Monthly cap `AI_CAP_USD` = $2, counted on the server from real token usage (both calls). Refuse with 402 when spent + this message's worst case would pass the cap. `warn` at 80%.
