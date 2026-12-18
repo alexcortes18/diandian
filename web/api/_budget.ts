@@ -55,11 +55,14 @@ export function worstCaseMicro(inputBound: number, maxTokens: number): number {
   return costMicro({ input_tokens: inputBound, output_tokens: maxTokens });
 }
 
+/** Highest monthly AI cap the server accepts, whatever AI_CAP_USD says. */
+export const MAX_CAP_USD = 5;
+
 export function capMicroFromEnv(env: NodeJS.ProcessEnv = process.env): number {
   const raw = env.AI_CAP_USD;
   const n = raw === undefined || raw.trim() === '' ? 2 : Number(raw);
-  // Invalid or negative → fall back to $2 (never "unlimited").
-  const usd = Number.isFinite(n) && n >= 0 ? n : 2;
+  // Invalid or negative → fall back to $2 (never "unlimited"). Hard ceiling $5: a typo can't open the wallet.
+  const usd = Number.isFinite(n) && n >= 0 ? Math.min(n, MAX_CAP_USD) : 2;
   return Math.round(usd * 1_000_000);
 }
 

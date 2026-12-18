@@ -8,6 +8,8 @@
 //     replaced by the real cost from `usage`. Parallel requests can therefore never overshoot.
 //   • Exactly two calls per message (reply, correction), at most one retry each, only on
 //     429/5xx/timeout. No tools, no streaming, no background work.
+//   • A request that ends without a reply (402, 502, a crash) gives its message counters back;
+//     the $ reservation is always settled (in a `finally`), at the worst case when usage is unknown.
 import { AnthropicFoundry } from '@anthropic-ai/foundry-sdk';
 import type { LevelIndex, TalkRequest, TalkResponse } from '../src/engine/types.js';
 import { budgetInfo, capMicroFromEnv, costMicro, inputTokenBound, SPENT_TTL_SEC, spentKey, worstCaseMicro, type TokenUsage } from './_budget.js';
@@ -197,6 +199,34 @@ export async function handleTalk(request: Request, deps: TalkDeps): Promise<Resp
   const failed = await store.admit(rules);
   if (failed !== null) throw new HttpError('limit', rules[failed].message);
 
+  // From here on, a request that ends without a reply (402, 502, a crash) gives its message
+  // counters back, so refusals never lock a chat or eat the daily allowance. The $ counter is
+  // handled separately below and always reflects possible spend.
+  let answered = false;
+  try {
+    const response = await talkWithBudget(req, deps, store, limits, chatKey);
+    answered = true;
+    return ok(response);
+  } finally {
+    if (!answered) await refund(store, rules);
+  }
+}
+
+/** Takes back one admitted message from every counter (best effort: never masks the real error). */
+async function refund(store: Store, rules: { key: string; ttlSec: number }[]): Promise<void> {
+  for (const r of rules) await store.add(r.key, -1, r.ttlSec).catch(() => undefined);
+}
+
+/** Usage counts we can trust: every field present is a finite, non-negative number. */
+function usageOk(u: unknown): u is TokenUsage {
+  if (typeof u !== 'object' || u === null) return false;
+  const x = u as Record<string, unknown>;
+  const fin = (v: unknown) => typeof v === 'number' && Number.isFinite(v) && v >= 0;
+  const opt = (v: unknown) => v === undefined || v === null || fin(v);
+  return fin(x.input_tokens) && fin(x.output_tokens) && opt(x.cache_creation_input_tokens) && opt(x.cache_read_input_tokens);
+}
+
+async function talkWithBudget(req: CleanTalk, deps: TalkDeps, store: Store, limits: TalkLimits, chatKey: string): Promise<TalkResponse> {
   const { reply, correction, worstReply, worstCorrection, reserved, learner } = buildCalls(req);
 
   // 402: reserve the worst case atomically; refuse if it would pass the cap.
@@ -206,29 +236,41 @@ export async function handleTalk(request: Request, deps: TalkDeps): Promise<Resp
     throw new HttpError('budget-reached', `Monthly AI budget of $${(deps.capMicro / 1e6).toFixed(2)} reached; Talk is off until next month.`);
   }
 
-  const claude = deps.claude(deps.keys);
   let actual = 0;
   let inTok = 0;
   let outTok = 0;
-  const metered = (call: ClaudeCall, worst: number) =>
-    retryOnce(
-      async () => {
-        const r = await claude(call);
-        actual += costMicro(r.usage);
-        inTok += r.usage.input_tokens + (r.usage.cache_creation_input_tokens ?? 0) + (r.usage.cache_read_input_tokens ?? 0);
-        outTok += r.usage.output_tokens;
-        return r;
-      },
-      (err) => {
-        actual += failedAttemptCost(err, worst);
-      },
-    );
+  /** A call answered without usable usage: its cost is unknown, so the whole reservation stays. */
+  let usageUnknown = false;
+  let outcome: PromiseSettledResult<ClaudeResult>[] = [];
+  let spent: number;
+  try {
+    const claude = deps.claude(deps.keys!);
+    const metered = (call: ClaudeCall, worst: number) =>
+      retryOnce(
+        async () => {
+          const r = await claude(call);
+          if (usageOk(r.usage)) {
+            actual += costMicro(r.usage);
+            inTok += r.usage.input_tokens + (r.usage.cache_creation_input_tokens ?? 0) + (r.usage.cache_read_input_tokens ?? 0);
+            outTok += r.usage.output_tokens;
+          } else {
+            usageUnknown = true;
+          }
+          return r;
+        },
+        (err) => {
+          actual += failedAttemptCost(err, worst);
+        },
+      );
+    outcome = await Promise.allSettled([metered(reply, worstReply), metered(correction, worstCorrection)]);
+  } finally {
+    // Always settle: replace the reservation with the real cost (or keep it whole when the cost
+    // is unknown). Runs even if building the client throws, so no reservation ever leaks.
+    actual = usageUnknown || !Number.isFinite(actual) ? reserved : actual;
+    spent = await store.add(key, actual - reserved, SPENT_TTL_SEC);
+  }
 
-  const [replyOut, corrOut] = await Promise.allSettled([metered(reply, worstReply), metered(correction, worstCorrection)]);
-
-  // Replace the reservation with the real cost (never more than reserved by construction).
-  const spent = await store.add(key, actual - reserved, SPENT_TTL_SEC);
-
+  const [replyOut, corrOut] = outcome;
   if (replyOut.status === 'rejected') throw new HttpError('upstream', 'The AI service failed; please try again.');
   const r = replyOut.value;
   const replyText =
@@ -236,14 +278,13 @@ export async function handleTalk(request: Request, deps: TalkDeps): Promise<Resp
   const corr = corrOut.status === 'fulfilled' ? parseCorrection(corrOut.value.text, learner) : null;
 
   const used = await store.getNumber(chatKey);
-  const response: TalkResponse = {
+  return {
     reply: replyText,
     correction: corr,
     left: Math.max(0, limits.perChat - used),
     usage: { inputTokens: inTok, outputTokens: outTok, costUsd: actual / 1e6 },
     budget: budgetInfo(Math.max(0, spent), deps.capMicro, deps.now),
   };
-  return ok(response);
 }
 
 export function POST(request: Request): Promise<Response> {

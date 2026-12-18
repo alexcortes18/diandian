@@ -141,8 +141,11 @@ export function windowRules(name: string, now: number, perMin: number, perDay: n
   ];
 }
 
-/** Secrets must never be echoed; this keeps error messages from upstreams short and generic. */
+/**
+ * Boolean env flag. Unset (or blank) → `dflt`; only an explicit `true/1/yes/on` (any case,
+ * trimmed) is on; anything else, typos included, is OFF, so a kill switch fails closed.
+ */
 export function envFlag(value: string | undefined, dflt: boolean): boolean {
   if (value === undefined || value.trim() === '') return dflt;
-  return !/^(false|0|no|off)$/i.test(value.trim());
+  return /^(true|1|yes|on)$/i.test(value.trim());
 }

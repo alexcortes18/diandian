@@ -35,6 +35,12 @@ export interface Store {
   appendLog(name: string, entries: { id: string; value: string }[]): Promise<{ added: number; length: number }>;
   /** Entries [from, from + count) of the log plus its current length. */
   readLog(name: string, from: number, count: number): Promise<{ items: string[]; length: number }>;
+  /**
+   * The log's epoch (a random id that lives exactly as long as the store does) plus its current
+   * length. The epoch is created from `fresh` on first use (atomic, set-if-missing), so a wiped or
+   * replaced store gets a new epoch and old cursors can be recognised as stale.
+   */
+  logHead(name: string, fresh: string): Promise<{ epoch: string; length: number }>;
 }
 
 const PREFIX = 'dd:';
@@ -45,6 +51,7 @@ export class MemoryStore implements Store {
   readonly kind = 'memory' as const;
   private counters = new Map<string, { value: number; expires: number }>();
   private logs = new Map<string, { ids: Set<string>; items: string[] }>();
+  private epochs = new Map<string, string>();
   constructor(private now: () => number = Date.now) {}
 
   private read(key: string): number {
@@ -100,6 +107,11 @@ export class MemoryStore implements Store {
     if (!log) return { items: [], length: 0 };
     return { items: log.items.slice(from, from + count), length: log.items.length };
   }
+  async logHead(name: string, fresh: string) {
+    let epoch = this.epochs.get(name);
+    if (epoch === undefined) this.epochs.set(name, (epoch = fresh));
+    return { epoch, length: this.logs.get(name)?.items.length ?? 0 };
+  }
 }
 
 /* ───────────── Upstash Redis over REST ───────────── */
@@ -141,6 +153,14 @@ for i = 1, #ARGV, 2 do
   end
 end
 return {n, redis.call('LLEN', KEYS[2])}`;
+
+// KEYS = epoch key, log list; ARGV = fresh epoch → {epoch, length}
+const LUA_HEAD = `
+redis.call('SET', KEYS[1], ARGV[1], 'NX')
+return {redis.call('GET', KEYS[1]), redis.call('LLEN', KEYS[2])}`;
+
+/** Entries per append script: keeps one Upstash request well under its size limit (≤ 500 × 1.5 KB). */
+export const APPEND_CHUNK = 500;
 
 type RedisValue = string | number | null | RedisValue[];
 
@@ -205,9 +225,21 @@ export class RedisRestStore implements Store {
     if (entries.length === 0) {
       return { added: 0, length: Number(await this.command(['LLEN', `${PREFIX}log:${name}`])) };
     }
-    const argv = entries.flatMap((e) => [e.id, e.value]);
-    const res = (await this.command(['EVAL', LUA_APPEND, 2, `${PREFIX}ids:${name}`, `${PREFIX}log:${name}`, ...argv])) as number[];
-    return { added: Number(res[0]), length: Number(res[1]) };
+    // Each chunk is atomic and idempotent on its own (the id set), so a failure part-way leaves a
+    // valid prefix that a retried push completes without duplicates.
+    let added = 0;
+    let length = 0;
+    for (let i = 0; i < entries.length; i += APPEND_CHUNK) {
+      const argv = entries.slice(i, i + APPEND_CHUNK).flatMap((e) => [e.id, e.value]);
+      const res = (await this.command(['EVAL', LUA_APPEND, 2, `${PREFIX}ids:${name}`, `${PREFIX}log:${name}`, ...argv])) as number[];
+      added += Number(res[0]);
+      length = Number(res[1]);
+    }
+    return { added, length };
+  }
+  async logHead(name: string, fresh: string) {
+    const res = (await this.command(['EVAL', LUA_HEAD, 2, `${PREFIX}epoch:${name}`, `${PREFIX}log:${name}`, fresh])) as RedisValue[];
+    return { epoch: String(res[0] ?? ''), length: Number(res[1]) };
   }
   async readLog(name: string, from: number, count: number) {
     const key = `${PREFIX}log:${name}`;

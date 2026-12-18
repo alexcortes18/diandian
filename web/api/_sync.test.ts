@@ -41,10 +41,29 @@ describe('guards', () => {
     const res = await handleSync(req('/api/sync', { json: big }), new MemoryStore(), NOW).catch((e: { toResponse(): Response }) => e.toResponse());
     expect(res.status).toBe(413);
   });
-  it('400 for a malformed event, naming its index', async () => {
-    const res = await sync(new MemoryStore(), 'A', null, [ev('A'), { ...ev('A'), cardId: 'nope' }]);
-    expect(res.status).toBe(400);
-    expect(((await res.json()) as { error: { message: string } }).error.message).toContain('events[1]');
+  it('a malformed event is rejected on its own; the valid ones are stored', async () => {
+    const store = new MemoryStore();
+    const good = ev('A');
+    const bad = { ...ev('A'), cardId: 'nope' };
+    const r = await data(await sync(store, 'A', null, [good, bad, { junk: true }]));
+    expect(r.accepted).toBe(1);
+    expect(r.rejected).toEqual([{ id: bad.id, reason: 'bad cardId' }, { id: '', reason: 'bad id' }]);
+    expect((await store.readLog('events', 0, 10)).items.map((x) => JSON.parse(x).id)).toEqual([good.id]);
+  });
+  it('400 only when the body itself is malformed', async () => {
+    expect((await handleSync(req('/api/sync', { json: { deviceId: 'A', cursor: null, events: 'x' } }), new MemoryStore(), NOW).catch((e: { toResponse(): Response }) => e.toResponse())).status).toBe(400);
+    expect((await handleSync(req('/api/sync', { json: [] }), new MemoryStore(), NOW).catch((e: { toResponse(): Response }) => e.toResponse())).status).toBe(400);
+  });
+  it('rejects timestamps before 2026 or more than a day ahead of the server', async () => {
+    const store = new MemoryStore();
+    const old = ev('A', { ts: Date.UTC(2025, 11, 31) });
+    const future = ev('A', { ts: NOW + 25 * 3_600_000 });
+    const soon = ev('A', { ts: NOW + 23 * 3_600_000 });
+    const huge = ev('A', { ts: 1e16 });
+    const r = await data(await sync(store, 'A', null, [old, future, soon, huge]));
+    expect(r.rejected.map((x) => x.id)).toEqual([old.id, future.id, huge.id]);
+    expect(r.accepted).toBe(1);
+    expect((await store.readLog('events', 0, 10)).length).toBe(1);
   });
   it('400 for a bad cursor', async () => {
     expect((await sync(new MemoryStore(), 'A', 'garbage', [])).status).toBe(400);
@@ -117,10 +136,44 @@ describe('merge between two devices', () => {
     expect(b.events).toHaveLength(3);
   });
 
-  it('a cursor past the end (store was reset) starts over', async () => {
+});
+
+describe('store epoch', () => {
+  it('cursors carry the epoch; the same store keeps it', async () => {
+    const store = new MemoryStore();
+    const r1 = await data(await sync(store, 'A', null, [ev('A')]));
+    expect(r1.cursor).toMatch(/^c2\.[A-Za-z0-9_-]+\.1$/);
+    expect(r1.reset).toBe(false);
+    const r2 = await data(await sync(store, 'A', r1.cursor, [ev('A')]));
+    expect(r2.cursor.split('.')[1]).toBe(r1.cursor.split('.')[1]);
+    expect(r2.reset).toBe(false);
+  });
+
+  it('a cursor from another epoch → reset, and the request events are NOT stored', async () => {
+    const oldStore = new MemoryStore();
+    const r1 = await data(await sync(oldStore, 'A', null, [ev('A')]));
+    const store = new MemoryStore(); // wiped / replaced
+    await data(await sync(store, 'B', null, [ev('B'), ev('B')]));
+    const r = await data(await sync(store, 'A', r1.cursor, [ev('A')]));
+    expect(r).toMatchObject({ reset: true, events: [], accepted: 0, rejected: [], more: false });
+    expect((await store.readLog('events', 0, 10)).length).toBe(2);
+    // starting over from null works and returns everything
+    const again = await data(await sync(store, 'A', null, []));
+    expect(again.reset).toBe(false);
+    expect(again.events).toHaveLength(2);
+  });
+
+  it('old c1 cursors (no epoch) → reset', async () => {
     const store = new MemoryStore();
     await data(await sync(store, 'A', null, [ev('A')]));
-    const r = await data(await sync(store, 'B', 'c1.999', []));
-    expect(r.events).toHaveLength(1);
+    expect((await data(await sync(store, 'B', 'c1.0', []))).reset).toBe(true);
+    expect((await data(await sync(store, 'B', 'c1.999', []))).reset).toBe(true);
+  });
+
+  it('a cursor past the end of the log (log lost, epoch kept) → reset', async () => {
+    const store = new MemoryStore();
+    const r = await data(await sync(store, 'A', null, [ev('A')]));
+    const epoch = r.cursor.split('.')[1];
+    expect((await data(await sync(store, 'B', `c2.${epoch}.999`, []))).reset).toBe(true);
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { MemoryStore, RedisRestStore } from './_store';
+import { APPEND_CHUNK, MemoryStore, RedisRestStore } from './_store';
 
 describe('MemoryStore', () => {
   it('admit increments all counters or none', async () => {
@@ -25,6 +25,13 @@ describe('MemoryStore', () => {
     expect(await s.reserve('m', 60, 100, 60)).toEqual({ ok: true, total: 60 });
     expect(await s.reserve('m', 41, 100, 60)).toEqual({ ok: false, total: 60 });
     expect(await s.reserve('m', 40, 100, 60)).toEqual({ ok: true, total: 100 });
+  });
+  it('logHead keeps the first epoch for the life of the store', async () => {
+    const s = new MemoryStore();
+    expect(await s.logHead('events', 'e1')).toEqual({ epoch: 'e1', length: 0 });
+    await s.appendLog('events', [{ id: 'a', value: '{}' }]);
+    expect(await s.logHead('events', 'e2')).toEqual({ epoch: 'e1', length: 1 });
+    expect((await new MemoryStore().logHead('events', 'e3')).epoch).toBe('e3');
   });
 });
 
@@ -55,6 +62,26 @@ describe('RedisRestStore (Upstash REST shape)', () => {
     expect(await s.appendLog('events', [{ id: 'a', value: '{}' }, { id: 'b', value: '{}' }])).toEqual({ added: 2, length: 7 });
     const cmd = JSON.parse((f.mock.calls[0] as [string, RequestInit])[1].body as string) as string[];
     expect(cmd.slice(2)).toEqual(['2', 'dd:ids:events', 'dd:log:events', 'a', '{}', 'b', '{}']);
+  });
+  it(`appendLog sends at most ${APPEND_CHUNK} entries per request (2,000 → 4 scripts)`, async () => {
+    let n = 0;
+    const f = vi.fn(async (..._args: unknown[]) => Response.json({ result: [APPEND_CHUNK, (n += APPEND_CHUNK)] }));
+    const s = new RedisRestStore('https://r', 't', f as unknown as typeof fetch);
+    const entries = Array.from({ length: 2000 }, (_, i) => ({ id: `e${i}`, value: '{}' }));
+    expect(await s.appendLog('events', entries)).toEqual({ added: 2000, length: 2000 });
+    expect(f).toHaveBeenCalledTimes(4);
+    for (const call of f.mock.calls) {
+      const cmd = JSON.parse((call as [string, RequestInit])[1].body as string) as string[];
+      expect(cmd.length).toBe(5 + 2 * APPEND_CHUNK);
+    }
+  });
+  it('logHead sets the epoch only if missing and reads the length', async () => {
+    const f = fake(['old', 12]);
+    const s = new RedisRestStore('https://r', 't', f as unknown as typeof fetch);
+    expect(await s.logHead('events', 'new')).toEqual({ epoch: 'old', length: 12 });
+    const cmd = JSON.parse((f.mock.calls[0] as [string, RequestInit])[1].body as string) as string[];
+    expect(cmd[1]).toContain("'NX'");
+    expect(cmd.slice(2)).toEqual(['2', 'dd:epoch:events', 'dd:log:events', 'new']);
   });
   it('readLog uses one pipeline', async () => {
     const f = vi.fn(async (..._args: unknown[]) => Response.json([{ result: ['{"id":"a"}'] }, { result: 1 }]));

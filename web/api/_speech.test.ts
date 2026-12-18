@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { encodeWavBytes } from '../src/voice/wav';
-import { handleSpeech, mapScore, parseWav, SPEECH_PER_DAY, type SpeechDeps } from './speech';
+import { DEFAULT_SPEECH_SECONDS, handleSpeech, mapScore, parseWav, SPEECH_PER_DAY, speechSecondsFromEnv, speechSecondsKeys, type SpeechDeps } from './speech';
 import { MemoryStore } from './_store';
 import { CODE, errorCode, req } from './_testutil';
 
@@ -148,4 +148,49 @@ describe('retry', () => {
 it('parseWav reads our own encoder output', () => {
   expect(parseWav(wav(2))).toMatchObject({ sampleRate: 16000, channels: 1, bits: 16, seconds: 2 });
   expect(parseWav(new Uint8Array(100))).toBeNull();
+});
+
+describe('audio-seconds limits', () => {
+  it('reads env overrides; garbage falls back to the defaults', () => {
+    expect(speechSecondsFromEnv({} as never)).toEqual(DEFAULT_SPEECH_SECONDS);
+    expect(DEFAULT_SPEECH_SECONDS).toEqual({ day: 1200, month: 16200 });
+    expect(speechSecondsFromEnv({ SPEECH_DAY_SECONDS: '60', SPEECH_MONTH_SECONDS: '3600' } as never)).toEqual({ day: 60, month: 3600 });
+    expect(speechSecondsFromEnv({ SPEECH_DAY_SECONDS: 'abc', SPEECH_MONTH_SECONDS: '-1' } as never)).toEqual(DEFAULT_SPEECH_SECONDS);
+    expect(speechSecondsFromEnv({ SPEECH_DAY_SECONDS: 'Infinity' } as never).day).toBe(1200);
+  });
+
+  it('429 once the day’s audio seconds are used (counted from the WAV length, rounded up)', async () => {
+    const d = deps({ seconds: { day: 10, month: 100 } });
+    for (let i = 0; i < 5; i++) expect((await run(scoreReq(wav(1.2)), { ...d, now: NOW + i * 60_000 })).status).toBe(200); // 5 × 2 s
+    const res = await run(scoreReq(wav(1.2)), { ...d, now: NOW + 6 * 60_000 });
+    expect(res.status).toBe(429);
+    expect(await errorCode(res)).toBe('limit');
+    expect(d.fetch).toHaveBeenCalledTimes(5);
+    // the refused request took nothing: a 1 s clip on a fresh minute still fails only on seconds
+    expect(await d.store!.getNumber(speechSecondsKeys(NOW).day)).toBe(10);
+  });
+
+  it('429 once the month’s audio seconds are used (across days)', async () => {
+    const d = deps({ seconds: { day: 100, month: 4 } });
+    expect((await run(scoreReq(wav(2)), d)).status).toBe(200);
+    expect((await run(scoreReq(wav(2)), { ...d, now: NOW + 86_400_000 })).status).toBe(200);
+    expect((await run(scoreReq(wav(1)), { ...d, now: NOW + 2 * 86_400_000 })).status).toBe(429);
+    expect(await d.store!.getNumber(speechSecondsKeys(NOW + 2 * 86_400_000).day)).toBe(0); // day seconds given back
+  });
+
+  it('a retried attempt counts as a call and as audio seconds', async () => {
+    const d = deps();
+    d.fetch.mockImplementation(async () => new Response('x', { status: 503 }));
+    expect((await run(scoreReq(wav(1.2)), d)).status).toBe(502);
+    expect(await d.store!.getNumber(speechSecondsKeys(NOW).day)).toBe(4);
+    expect(await d.store!.getNumber(`rl:speech:min:${Math.floor(NOW / 60_000)}`)).toBe(2);
+  });
+
+  it('no retry when the retry would pass a limit (502, upstream called once)', async () => {
+    const d = deps({ seconds: { day: 2, month: 100 } });
+    d.fetch.mockImplementation(async () => new Response('x', { status: 503 }));
+    const res = await run(scoreReq(wav(1.2)), d);
+    expect(res.status).toBe(502);
+    expect(d.fetch).toHaveBeenCalledTimes(1);
+  });
 });

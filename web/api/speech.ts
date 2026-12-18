@@ -1,9 +1,11 @@
 // POST /api/speech?mode=score&ref=…  → SpeechScore (Azure pronunciation assessment)
 // POST /api/speech?mode=stt          → SpeechText
 // Body: WAV, 16 kHz mono 16-bit PCM, ≤ 15 s. Azure Speech short-audio REST, language zh-TW.
+// Limits per upstream attempt (a retry counts too): ≤ 20 calls/min, ≤ 300 calls/day, and audio
+// seconds from the WAV length ≤ SPEECH_DAY_SECONDS (20 min) / SPEECH_MONTH_SECONDS (4.5 h) → 429.
 import type { SpeechScore, SpeechText } from '../src/engine/types.js';
 import { speechConfig, type SpeechConfig } from './_config.js';
-import { BODY_LIMITS, HttpError, handle, ok, readBodyLimited, requireAccess, windowRules } from './_guard.js';
+import { BODY_LIMITS, HttpError, handle, ok, readBodyLimited, requireAccess, utcDay, utcMonth, windowRules } from './_guard.js';
 import { retryOnce, UpstreamStatusError } from './_retry.js';
 import { getStore, type Store } from './_store.js';
 
@@ -11,6 +13,59 @@ export const MAX_SECONDS = 15;
 export const SPEECH_PER_DAY = 300;
 export const SPEECH_PER_MIN = 20;
 const TIMEOUT_MS = 10_000;
+
+/**
+ * Audio-seconds ceilings (Azure bills speech by audio length). Defaults: 20 min a day, 4.5 h a
+ * month (inside the free F0 tier's 5 h). Env: SPEECH_DAY_SECONDS, SPEECH_MONTH_SECONDS.
+ */
+export interface SpeechSecondsLimits {
+  day: number;
+  month: number;
+}
+export const DEFAULT_SPEECH_SECONDS: SpeechSecondsLimits = { day: 20 * 60, month: 4.5 * 3600 };
+
+export function speechSecondsFromEnv(env: NodeJS.ProcessEnv = process.env): SpeechSecondsLimits {
+  // Invalid, negative or infinite → the default (never "unlimited").
+  const read = (raw: string | undefined, dflt: number) => {
+    const n = raw === undefined || raw.trim() === '' ? NaN : Number(raw);
+    return Number.isFinite(n) && n >= 0 ? Math.floor(n) : dflt;
+  };
+  return {
+    day: read(env.SPEECH_DAY_SECONDS, DEFAULT_SPEECH_SECONDS.day),
+    month: read(env.SPEECH_MONTH_SECONDS, DEFAULT_SPEECH_SECONDS.month),
+  };
+}
+export const speechSecondsKeys = (now: number) => ({
+  day: `speech:sec:day:${utcDay(now)}`,
+  month: `speech:sec:month:${utcMonth(now)}`,
+});
+
+/**
+ * Admits ONE upstream attempt (the first try and the retry each count): one call against the
+ * per-minute/per-day call limits and the clip's length (rounded up to whole seconds) against the
+ * daily and monthly audio-seconds limits. All or nothing: a refusal gives back what it took.
+ */
+async function admitAttempt(store: Store, now: number, seconds: number, limits: SpeechSecondsLimits): Promise<void> {
+  const rules = windowRules('speech', now, SPEECH_PER_MIN, SPEECH_PER_DAY);
+  const failed = await store.admit(rules);
+  if (failed !== null) throw new HttpError('limit', rules[failed].message);
+  const secs = Math.max(1, Math.ceil(seconds));
+  const keys = speechSecondsKeys(now);
+  const undo = async (taken: { key: string; ttl: number }[]) => {
+    for (const r of rules) await store.add(r.key, -1, r.ttlSec).catch(() => undefined);
+    for (const t of taken) await store.add(t.key, -secs, t.ttl).catch(() => undefined);
+  };
+  const day = await store.reserve(keys.day, secs, limits.day, 2 * 86_400);
+  if (!day.ok) {
+    await undo([]);
+    throw new HttpError('limit', `Daily speech audio limit (${Math.round(limits.day / 60)} min) reached.`);
+  }
+  const month = await store.reserve(keys.month, secs, limits.month, 40 * 86_400);
+  if (!month.ok) {
+    await undo([{ key: keys.day, ttl: 2 * 86_400 }]);
+    throw new HttpError('limit', `Monthly speech audio limit (${(limits.month / 3600).toFixed(1)} h) reached.`);
+  }
+}
 
 export interface WavInfo {
   sampleRate: number;
@@ -118,6 +173,8 @@ export interface SpeechDeps {
   config: SpeechConfig | null;
   fetch: typeof fetch;
   now: number;
+  /** Audio-seconds limits; default from env (SPEECH_DAY_SECONDS / SPEECH_MONTH_SECONDS). */
+  seconds?: SpeechSecondsLimits;
 }
 
 export async function handleSpeech(request: Request, deps: SpeechDeps): Promise<Response> {
@@ -137,9 +194,9 @@ export async function handleSpeech(request: Request, deps: SpeechDeps): Promise<
   }
   if (info.dataBytes < 3200) throw new HttpError('bad-request', 'Audio is shorter than 0.1 s.');
 
-  const rules = windowRules('speech', deps.now, SPEECH_PER_MIN, SPEECH_PER_DAY);
-  const failed = await deps.store.admit(rules);
-  if (failed !== null) throw new HttpError('limit', rules[failed].message);
+  const store = deps.store;
+  const limits = deps.seconds ?? speechSecondsFromEnv();
+  await admitAttempt(store, deps.now, info.seconds, limits);
 
   const headers: Record<string, string> = {
     'Ocp-Apim-Subscription-Key': deps.config.key,
@@ -150,7 +207,9 @@ export async function handleSpeech(request: Request, deps: SpeechDeps): Promise<
 
   let result: AzureResult;
   try {
-    result = await retryOnce(async () => {
+    result = await retryOnce(async (attempt) => {
+      // A retried attempt is another billed call: it must fit the limits too.
+      if (attempt > 0) await admitAttempt(store, deps.now, info.seconds, limits);
       const res = await deps.fetch(speechUrl(deps.config!.region), {
         method: 'POST',
         headers,
@@ -163,6 +222,7 @@ export async function handleSpeech(request: Request, deps: SpeechDeps): Promise<
       return json;
     });
   } catch (err) {
+    if (err instanceof HttpError) throw new HttpError('upstream', 'Speech service failed; the retry was refused by the usage limits.');
     const status = err instanceof UpstreamStatusError ? ` (HTTP ${err.status})` : '';
     throw new HttpError('upstream', `Speech service failed${status}.`);
   }

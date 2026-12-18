@@ -38,6 +38,8 @@ export function uniqueDb(prefix = 'test'): string {
 
 /** In-memory fake of POST /api/sync + GET /api/status (CONTRACTS §2/§4). */
 export class FakeServer {
+  /** Server clock (set to the test clock to avoid tripping the client's clock-skew check). */
+  now: () => number = () => Date.now();
   readonly log: { seq: number; e: AnswerEvent }[] = [];
   private readonly ids = new Set<string>();
   code = ACCESS_CODE;
@@ -102,7 +104,7 @@ export class FakeServer {
         accepted,
         rejected: [],
         reset: false,
-        serverTime: Date.now(),
+        serverTime: this.now(),
       };
       return json(body);
     }

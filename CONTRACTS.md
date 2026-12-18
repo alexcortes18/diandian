@@ -113,11 +113,11 @@ Every request carries `X-Access-Code`. Order of checks in every handler (`_guard
 | Endpoint | Request | Response | Notes |
 |---|---|---|---|
 | `GET /api/status` | – | `StatusResponse` | Also how the app checks an access code. |
-| `POST /api/sync` | `SyncRequest` | `SyncResponse` | Stores events append-only in Upstash Redis (free plan, via the Vercel Marketplace). Blob's Hobby limit of 2,000 writes/month was too tight. |
-| `POST /api/speech?mode=score&ref=…` / `?mode=stt` | WAV body | `SpeechScore` / `SpeechText` | Azure Speech short-audio REST, `zh-TW`, pronunciation assessment. ≤ 15 s, ≤ 300 calls/day. |
+| `POST /api/sync` | `SyncRequest` | `SyncResponse` | Stores events append-only in Upstash Redis. Invalid events come back in `rejected` (the rest are stored). Cursors are `c2.<epoch>.<n>`; a cursor from another epoch (store reset) gets `reset: true` and the client re-uploads everything. Events dated before 2026 or > 24 h ahead of the server are rejected (free plan, via the Vercel Marketplace). Blob's Hobby limit of 2,000 writes/month was too tight. |
+| `POST /api/speech?mode=score&ref=…` / `?mode=stt` | WAV body | `SpeechScore` / `SpeechText` | Azure Speech short-audio REST, `zh-TW`, pronunciation assessment. ≤ 15 s per clip, ≤ 300 calls/day, ≤ 20 min/day and ≤ 4.5 h/month of audio (`SPEECH_DAY_SECONDS`, `SPEECH_MONTH_SECONDS`), inside the F0 free tier. |
 | `POST /api/talk` | `TalkRequest` | `TalkResponse` | Claude Haiku 5.5 on Azure Foundry. Guardrails below. |
 
-Environment variables (Vercel, encrypted): `ACCESS_CODE` (set), `AZURE_SPEECH_KEY`, `AZURE_SPEECH_REGION`, `AZURE_FOUNDRY_RESOURCE`, `AZURE_FOUNDRY_API_KEY`, `AZURE_FOUNDRY_MODEL` (deployment name), `AI_CAP_USD` (default 2), `AI_ENABLED` (default true), plus the Redis REST vars the Upstash integration adds (`KV_REST_API_URL`, `KV_REST_API_TOKEN`). Sync, Speech and Talk need Redis for the log, the daily limits and the cap; without it they answer 503. Missing key → that endpoint answers 503 `not-configured`, and `/api/status` reports it.
+Environment variables (Vercel, encrypted): `ACCESS_CODE` (set), `AZURE_SPEECH_KEY`, `AZURE_SPEECH_REGION`, `AZURE_FOUNDRY_RESOURCE`, `AZURE_FOUNDRY_API_KEY`, `AZURE_FOUNDRY_MODEL` (deployment name), `AI_CAP_USD` (default 2, never above 5), `AI_ENABLED` (only `true/1/yes/on` or unset = on; **set to `false` on 2026-12-18: Talk stays off until Alex turns it on**), plus the Redis REST vars the Upstash integration adds (`KV_REST_API_URL`, `KV_REST_API_TOKEN`). Sync, Speech and Talk need Redis for the log, the daily limits and the cap; without it they answer 503. Missing key → that endpoint answers 503 `not-configured`, and `/api/status` reports it.
 
 **Talk guardrails (approved by Alex, all required):**
 - Monthly cap `AI_CAP_USD` = $2, counted on the server from real token usage (both calls). Refuse with 402 when spent + this message's worst case would pass the cap. `warn` at 80%.
@@ -140,6 +140,7 @@ export function startRecording(onLevel?: (level0to1: number) => void): Promise<R
 export function play(src: string | null, opts?: { rate?: 1 | 0.8; fallbackText?: string }): Promise<void>;
 export function speakText(text: string, rate?: number): Promise<void>;
 export function stopAudio(): void;
+export function prefetchAudio(urls: string[]): Promise<void>; // warms the offline cache (plain fetch, ≤ 4 at a time)
 
 // src/voice/api.ts — never throws; offline → { ok: false, status: 0, error: { code: 'upstream', … } }
 export function getStatus(code: string): Promise<ApiResult<StatusResponse>>;

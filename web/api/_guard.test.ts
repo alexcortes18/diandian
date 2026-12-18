@@ -60,4 +60,7 @@ it('envFlag', () => {
   expect(envFlag('false', true)).toBe(false);
   expect(envFlag('0', true)).toBe(false);
   expect(envFlag('true', false)).toBe(true);
+  for (const v of [' TRUE ', '1', 'Yes', 'on']) expect(envFlag(v, false)).toBe(true);
+  for (const v of ['disabled', 'n', 'of', 'FALSE.', 'off!', '0.0', 'tru']) expect(envFlag(v, true)).toBe(false);
+  expect(envFlag('  ', true)).toBe(true);
 });

@@ -276,3 +276,46 @@ describe('runaway client', () => {
     expect(t.billed()).toBeLessThanOrEqual(CAP);
   });
 });
+
+describe('refunds and settling', () => {
+  const chatCount = (s: MemoryStore) => s.getNumber('talk:chat:chat1');
+
+  it('402 gives the message counters back (a month-end streak never locks a chat)', async () => {
+    const t = setup(okReply, { capMicro: 0 });
+    for (let i = 0; i < 45; i++) expect((await t.run(body(), { now: NOW + i * 60_000 })).status).toBe(402);
+    expect(await chatCount(t.store)).toBe(0);
+    expect(t.calls).toHaveLength(0);
+    expect((await t.run(body(), { capMicro: CAP })).status).toBe(200);
+    expect(await chatCount(t.store)).toBe(1);
+  });
+
+  it('502 after retries gives the message counters back; the $ counter keeps the possible spend', async () => {
+    const t = setup(async () => {
+      throw httpError(500);
+    });
+    expect((await t.run()).status).toBe(502);
+    expect(await chatCount(t.store)).toBe(0);
+    expect(await spent(t.store)).toBeGreaterThan(0);
+  });
+
+  it('a throwing client factory releases the whole reservation and the counters', async () => {
+    const t = setup(okReply, {
+      claude: () => {
+        throw new Error('bad resource');
+      },
+    });
+    await expect(t.run()).rejects.toThrow('bad resource'); // `handle` turns this into a 502
+    expect(await spent(t.store)).toBe(0);
+    expect(await chatCount(t.store)).toBe(0);
+  });
+
+  it('missing or non-finite usage settles at the reserved worst case, never NaN', async () => {
+    for (const usage of [{ output_tokens: 5 }, { input_tokens: Number.NaN, output_tokens: 5 }, { input_tokens: 1, output_tokens: Infinity }]) {
+      const t = setup(async () => ({ text: '好', usage: usage as never, stopReason: 'end_turn' }));
+      const r = await json(await t.run());
+      expect(await spent(t.store)).toBe(reservationFor(body()));
+      expect(Number.isFinite(r.usage.costUsd)).toBe(true);
+      expect(Number.isFinite(r.usage.inputTokens)).toBe(true);
+    }
+  });
+});

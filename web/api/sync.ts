@@ -1,8 +1,11 @@
 // POST /api/sync — append-only answer log shared by Alex's devices.
 // Storage: one Redis list of event JSON in arrival order plus a set of seen ids, so a retried
 // push never stores a duplicate. The cursor is a position in that list.
-// Per call: 1 rate-limit script + 1 append script (only when there are events) + 1 read
-// pipeline = ≤ 3 store requests.
+// Every cursor carries the store's epoch, so a wiped/replaced store is detected and the devices
+// re-upload their full history (SyncResponse.reset).
+// Per call: 1 rate-limit script + 1 epoch script + append scripts (only when there are events,
+// ≤ 500 per script) + 1 read pipeline = ≤ 7 store requests.
+import { randomBytes } from 'node:crypto';
 import type { AnswerEvent, CardType, EventKind, Exercise, SyncRequest, SyncResponse } from '../src/engine/types.js';
 import { BODY_LIMITS, HttpError, handle, ok, readJsonLimited, requireAccess, windowRules } from './_guard.js';
 import { getStore, type Store } from './_store.js';
@@ -58,32 +61,67 @@ export function cleanEvent(v: unknown): AnswerEvent | string {
   return e;
 }
 
-export function parseCursor(c: unknown): number {
-  if (c === null || c === undefined) return 0;
-  if (typeof c !== 'string') throw new HttpError('bad-request', 'Bad cursor.');
-  const m = /^c1\.(\d{1,10})$/.exec(c);
-  if (!m) throw new HttpError('bad-request', 'Bad cursor.');
-  return Number(m[1]);
-}
-const makeCursor = (n: number) => `c1.${n}`;
+/** Earliest accepted event time: nothing in this app predates 2026. */
+export const MIN_TS = Date.UTC(2026, 0, 1);
+/** Latest accepted event time, relative to the server clock. */
+export const MAX_FUTURE_MS = 24 * 3_600_000;
 
-export async function handleSync(request: Request, store: Store | null, now: number): Promise<Response> {
+/** Server-side time checks (separate from `cleanEvent`, which only checks shape). */
+export function checkTime(e: AnswerEvent, now: number): string | null {
+  if (e.ts < MIN_TS) return 'ts before 2026';
+  if (e.ts > now + MAX_FUTURE_MS) return 'ts more than a day in the future';
+  return null;
+}
+
+const EPOCH_RE = /^[A-Za-z0-9_-]{1,32}$/;
+
+/**
+ * Cursor = `c2.<epoch>.<position>`. `null` → start of the log. An old `c1.<n>` cursor has no
+ * epoch, so it is treated as "unknown epoch" (the client resets). Anything else → 400.
+ */
+export function parseCursor(c: unknown): { epoch: string | null; n: number } {
+  if (c === null || c === undefined) return { epoch: null, n: 0 };
+  if (typeof c !== 'string') throw new HttpError('bad-request', 'Bad cursor.');
+  const m2 = /^c2\.([A-Za-z0-9_-]{1,32})\.(\d{1,10})$/.exec(c);
+  if (m2) return { epoch: m2[1], n: Number(m2[2]) };
+  const m1 = /^c1\.(\d{1,10})$/.exec(c);
+  if (m1) return { epoch: '', n: Number(m1[1]) };
+  throw new HttpError('bad-request', 'Bad cursor.');
+}
+export const makeCursor = (epoch: string, n: number) => `c2.${epoch}.${n}`;
+
+export interface SyncOptions {
+  /** Epoch to create when the store has none yet (tests pass a fixed one). */
+  freshEpoch?: string;
+}
+
+export async function handleSync(request: Request, store: Store | null, now: number, opts: SyncOptions = {}): Promise<Response> {
   requireAccess(request);
   const body = await readJsonLimited(request, BODY_LIMITS.sync);
   if (!store) throw new HttpError('not-configured', 'Sync storage is not set up yet.');
 
+  // 400 only when the body itself is malformed; single bad events are refused one by one.
   if (!isObj(body)) throw new HttpError('bad-request', 'Body must be a SyncRequest object.');
   const req = body as Partial<SyncRequest>;
   if (typeof req.deviceId !== 'string' || !DEVICE_RE.test(req.deviceId)) throw new HttpError('bad-request', 'Bad deviceId.');
   if (!Array.isArray(req.events)) throw new HttpError('bad-request', 'events must be an array.');
   if (req.events.length > MAX_EVENTS) throw new HttpError('too-large', `At most ${MAX_EVENTS} events per call.`);
-  let from = parseCursor(req.cursor);
+  const cursor = parseCursor(req.cursor);
 
   const events: AnswerEvent[] = [];
+  const rejected: SyncResponse['rejected'] = [];
   const seen = new Set<string>();
-  for (let i = 0; i < req.events.length; i++) {
-    const e = cleanEvent(req.events[i]);
-    if (typeof e === 'string') throw new HttpError('bad-request', `events[${i}]: ${e}.`);
+  for (const raw of req.events) {
+    const e = cleanEvent(raw);
+    if (typeof e === 'string') {
+      rejected.push({ id: rawId(raw), reason: e });
+      continue;
+    }
+    const late = checkTime(e, now);
+    if (late) {
+      rejected.push({ id: e.id, reason: late });
+      continue;
+    }
     if (seen.has(e.id)) continue; // duplicate inside one request
     seen.add(e.id);
     events.push(e);
@@ -93,6 +131,23 @@ export async function handleSync(request: Request, store: Store | null, now: num
   const failed = await store.admit(rules);
   if (failed !== null) throw new HttpError('limit', rules[failed].message);
 
+  const head = await store.logHead(LOG, opts.freshEpoch ?? randomBytes(9).toString('base64url'));
+  if (!EPOCH_RE.test(head.epoch)) throw new Error('bad store epoch');
+  if (cursor.epoch !== null && (cursor.epoch !== head.epoch || cursor.n > head.length)) {
+    // The cursor belongs to an older store (wiped or replaced): nothing is stored; the client
+    // marks all its events pending again and starts over from `cursor: null`.
+    const reset: SyncResponse = {
+      cursor: makeCursor(head.epoch, 0),
+      events: [],
+      more: false,
+      accepted: 0,
+      rejected: [],
+      reset: true,
+      serverTime: now,
+    };
+    return ok(reset);
+  }
+
   // Write only when there is something new; the id set makes retries idempotent.
   if (events.length > 0) {
     await store.appendLog(
@@ -101,12 +156,8 @@ export async function handleSync(request: Request, store: Store | null, now: num
     );
   }
 
-  let { items, length } = await store.readLog(LOG, from, PAGE);
-  if (from > length) {
-    // Cursor from a store that was reset: start over (the client dedupes by id).
-    from = 0;
-    ({ items, length } = await store.readLog(LOG, 0, PAGE));
-  }
+  const from = cursor.n;
+  const { items, length } = await store.readLog(LOG, from, PAGE);
   const out: AnswerEvent[] = [];
   for (const raw of items) {
     try {
@@ -118,14 +169,22 @@ export async function handleSync(request: Request, store: Store | null, now: num
   }
   const next = from + items.length;
   const res: SyncResponse = {
-    cursor: makeCursor(next),
+    cursor: makeCursor(head.epoch, next),
     events: out,
     more: next < length,
     // Every valid event of the request is stored now (new, or stored by an earlier try).
-    accepted: req.events.length,
+    accepted: req.events.length - rejected.length,
+    rejected,
+    reset: false,
     serverTime: now,
   };
   return ok(res);
+}
+
+/** Best-effort id of an event that failed validation (for `rejected`). */
+function rawId(v: unknown): string {
+  const id = isObj(v) ? v.id : undefined;
+  return typeof id === 'string' ? id.slice(0, 96) : '';
 }
 
 export function POST(request: Request): Promise<Response> {

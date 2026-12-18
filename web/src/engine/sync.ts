@@ -9,6 +9,8 @@ export const BACKOFF_BASE_MS = 30_000;
 export const BACKOFF_MAX_MS = 30 * 60_000;
 export const NOT_CONFIGURED_WAIT_MS = 30 * 60_000;
 const MAX_ROUNDS = 200;
+/** A server clock this far from the device clock means one of them is wrong (CONTRACTS §2). */
+export const MAX_CLOCK_SKEW_MS = 24 * 3_600_000;
 
 export function isOnline(): boolean {
   const nav = (globalThis as { navigator?: { onLine?: boolean } }).navigator;
@@ -100,6 +102,8 @@ export class SyncClient {
 
     let pushed = 0;
     let pulled = 0;
+    let resets = 0;
+    let serverTime: number | null = null;
     for (let round = 0; round < MAX_ROUNDS; round++) {
       const pending = await this.d.db.events.where('pending').equals(1).limit(this.batch).toArray();
       pending.sort((a, b) => a.ts - b.ts || (a.id < b.id ? -1 : 1));
@@ -142,8 +146,26 @@ export class SyncClient {
       if (!data || typeof data.cursor !== 'string' || !Array.isArray(data.events)) {
         return this.fail('server', pushed, pulled);
       }
+      if (typeof data.serverTime === 'number' && Number.isFinite(data.serverTime)) serverTime = data.serverTime;
 
-      // Acknowledge what we sent (the server stores append-only and dedupes by id).
+      if (data.reset === true) {
+        // The server's store was wiped or replaced: re-upload the whole local history (ours and
+        // what we pulled from other devices) and pull from the start. Once per sync() call, so a
+        // misbehaving server cannot loop us.
+        if (resets++ > 0) return this.fail('server', pushed, pulled);
+        console.warn('sync: the server store was reset; re-uploading the full local history');
+        await this.d.db.events.toCollection().modify({ pending: 1 });
+        this.cursor = null;
+        await this.d.db.setMeta(META.cursor, null);
+        continue;
+      }
+
+      // Acknowledge what we sent (the server stores append-only and dedupes by id). Events it
+      // rejected are acknowledged too: they stay local only and never block later pushes.
+      if (Array.isArray(data.rejected) && data.rejected.length) {
+        const sample = data.rejected.slice(0, 5).map((r) => `${r.id}: ${r.reason}`).join('; ');
+        console.warn(`sync: the server rejected ${data.rejected.length} event(s); kept on this device only (${sample})`);
+      }
       if (pending.length) {
         await this.d.db.events
           .where('id')
@@ -176,7 +198,16 @@ export class SyncClient {
 
     this.failures = 0;
     this.nextAllowed = 0;
-    this.last = { ok: true, pushed, pulled, at: this.d.now() };
+    const now = this.d.now();
+    if (serverTime !== null && Math.abs(serverTime - now) > MAX_CLOCK_SKEW_MS) {
+      // Synced fine, but this device's clock is off by more than a day: its new answers would be
+      // refused by the server (or sort wrongly). Surface it; keep working locally.
+      const hours = Math.round((now - serverTime) / 3_600_000);
+      console.warn(`sync: this device's clock is ${hours > 0 ? hours + ' h ahead of' : -hours + ' h behind'} the server`);
+      this.last = { ok: false, pushed, pulled, at: now, error: 'server' };
+    } else {
+      this.last = { ok: true, pushed, pulled, at: now };
+    }
     await this.d.db.setMeta(META.lastSync, this.last).catch(() => undefined);
     return this.last;
   }
