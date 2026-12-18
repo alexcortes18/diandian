@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.vercel/
+.env*
+content/sources/
+content/.venv/
+__pycache__/
+*.pyc
+.DS_Store
+web/test-results/
+web/playwright-report/

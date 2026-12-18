@@ -1,0 +1,142 @@
+# 點點 Diǎndiǎn · contracts
+
+Agents build in parallel against this file and `web/src/engine/types.ts`, the typed form of the same rules. Both are owned by the orchestrator. If something here is wrong or missing, keep working with a local workaround and put the change you need in your final report. Do not edit either file.
+
+Design source of truth: `../App Design/` (Design-Book.html, `mockups/src/*.html` + `style.css`, `mockups/design-notes.md`, `architecture/architecture.md` §e–§g). Where they disagree with this file, this file wins.
+
+## 0. Ownership and house rules
+
+| Path | Owner |
+|---|---|
+| `content/**`, `web/public/content/**` | A · Content |
+| `web/src/engine/**` (except `types.ts`) | B · Engine |
+| `web/src/app.tsx`, `main.tsx`, `styles.css`, `web/src/ui/**`, `web/src/screens/**`, `web/public/icons/**` | C · Interface |
+| `web/api/**`, `web/src/voice/**` | D · Cloud & voice |
+| `CONTRACTS.md`, `web/src/engine/types.ts`, `web/src/fixtures/**`, `package.json`, `vite.config.ts`, `tsconfig.json`, `vercel.json`, `index.html`, `README.md` | Orchestrator |
+
+- Write only inside your own paths. Reading anything is fine.
+- **No new npm dependencies.** Everything planned is already installed (see `web/package.json`). If you truly need one, stop and say so in your report. Python dependencies for `content/` are A's choice (managed with `uv`).
+- **No git commits, no deploys.** The orchestrator commits and deploys.
+- **No secrets** in code, tests, logs or reports. Keys live only in Vercel environment variables.
+- Run `npm run typecheck` and `npm test` in `web/` before you finish; both must pass for your files.
+- Tests sit next to the code: `foo.ts` → `foo.test.ts`. Vitest; default environment is `node`; React tests start with `// @vitest-environment jsdom`; IndexedDB tests `import 'fake-indexeddb/auto'`.
+- `web/src/fixtures/pack/` is a 15-word sample pack in the real format. Use it in tests and while the real pack isn't ready. A copy sits in `web/public/content/` until A writes the real pack there.
+
+## 1. Content pack (A writes, B loads, C shows)
+
+Served from `/content/`. Types: `Manifest`, `Word`, `Sentence`, `Token`, `CharInfo`.
+
+| File | What |
+|---|---|
+| `manifest.json` | version, levels, counts, file names, `audioBase`. Always fetched fresh. |
+| `words.<version>.json` | `Word[]`, every TOCFL 2.0 word (7 levels, ≈ 7.5k entries after merging). |
+| `sentences.<version>.json` | `Sentence[]`. Target: ≥ 2 sentences for every Novice 1 – Level 2 word, as many as validate for higher levels. |
+| `chars.<version>.json` | `CharInfo[]`, basic in Wave 1 (readings, radical, parts, first level). Strokes in Wave 2. |
+| `audio/w/<wordId>.m4a`, `audio/s/<sentenceId>.m4a` | Mac voice Meijia, mono AAC. Wave 1: words and their listed sentences for levels 0–3 (Novice 1 – Level 2). Others: `audio: false`, the app uses the device voice. |
+
+Rules:
+- **Ids are stable forever.** `content/ids.tsv` (committed) maps a word key (`hanzi|pinyin-numbered|pos-group`) → `w00001…` and a sentence key (its Traditional text) → `s000001…`. Rebuilds only append. Answer history points at these ids, so renumbering would lose it.
+- **Readings:** TOCFL pinyin is the authority. Taiwan readings everywhere (垃圾 lèsè, 和 hàn as "and" when TOCFL says so). Readings for Han text outside the list come from the MOE dictionary data, never from CC-CEDICT's main reading.
+- **Characters:** Traditional only, Taiwan usage. Reject or convert Simplified (OpenCC `s2twp`), reject sentences using a mainland term from the TOCFL sheet `兩岸常用詞語差異表`.
+- **Alignment:** `syl`, `tones`, `zhuyin` have one entry per code point of `hanzi` (or of `Token.t`). Neutral tone = 5 and no mark in pinyin, `˙` first in zhuyin. Non-Han code point: `""` and tone 0.
+- **Sentence level** ≤ the word's level + 1 for sentences listed under a word.
+- Source list: `../華語八千詞(內含注音字型檔)/華語八千詞表20240923.xlsx` (ignore the `~$` lock file) and `../Chinese with English definition.xls` (CCCC: 正體字, 漢拼, 詞性, 英文). Both are read-only originals.
+- `content/report.md` lists counts, words without meaning, rejected sentences by reason, readings that were changed, and the pack size.
+
+## 2. Answer log (B writes and replays, D stores)
+
+Type: `AnswerEvent`. Append-only; never edited, never deleted.
+
+- Card state = replay of **all** events (local + synced) sorted by `(ts, id)`, through ts-fsrs (FSRS-6, desired retention 0.90, short-term learning steps on). Merging two devices therefore never conflicts. Duplicate ids are ignored.
+- Card id = `${wordId}:${type}`. A card exists once its first event exists.
+- `deviceId`: random, made on first run, stored on the device, never synced as a setting.
+- **Study day** starts at 04:00 local time.
+- **Peek:** a `peek` event on the word's recog card. If a word was peeked since its last review, the next review of any of its cards is capped at Hard (2) and marked `peeked: true`.
+
+## 3. Learning rules (B implements, C shows)
+
+**Card types unlock per word** (from the recog card's stability S):
+
+| Type | Unlocks when | Screen |
+|---|---|---|
+| `recog` | word introduced | 11 Word (intro), then 02a/02b Review |
+| `listen` | recog S ≥ 2 days | 05 Listening |
+| `cloze` | recog S ≥ 4 days and the word has a sentence | 04 Fill blank |
+| `speak` | recog S ≥ 4 days (Wave 2 needs `/api/speech`) | 03 Speaking |
+| `recall`, `write` | not in Wave 1 | |
+
+After a review, the word's other card types wait until the next study day (sibling burying). Learning steps of the same card may come back in the same session.
+
+**Outcome → grade:**
+
+| Outcome | 1 Again | 2 Hard | 3 Good | 4 Easy |
+|---|---|---|---|---|
+| `intro` | | | learn it (enters learning steps) | "I know it" |
+| `flip` | self-graded | | | |
+| `choice` (cloze) | wrong | right with hint, or > 15 s | right | never |
+| `choice` (listen) | wrong | right after ≥ 2 replays, or at 0.8× | right | right, first play, < 3 s |
+| `speak` | score < 60 or tones < 0.5 | < 75 or tones < 0.8 | < 90 | ≥ 90 and all tones right |
+| `verify` | no → back to Learning | | yes (verified) | |
+
+Then the peek cap (§2). "I know it" words do not count toward `newPerDay`; at most `3 × newPerDay` intros per day.
+
+**Reading support (fading pinyin),** from the recog card, first match wins:
+
+| Support | Rule | Display |
+|---|---|---|
+| `full` | no card; Learning/Relearning; S < 3 d; or ≥ 2 peeks in 7 days on a word that would be `none` | pinyin shown |
+| `none` | Review, S ≥ 21 d and retrievability R ≥ 0.85 today; or seeded and verified | hidden, space kept; tap/hold peeks |
+| `faint` | any other Review card | 30% opacity; tap brightens |
+
+Reading mode `pinyin` shows everything, `hanzi` hides everything (peek still works), `auto` uses the table. Placement and checkpoint tests always use `hanzi`.
+
+**Today plan (60 min):**
+
+| Step | Minutes | Content |
+|---|---|---|
+| Review | 20 | due cards of all unlocked types, lowest retrievability first, types interleaved; cap ≈ 100 cards |
+| New words | 15 | `newPerDay` (20) intros at the frontier: lowest level first, then topic, then list order. Throttle to 5 when tomorrow's forecast is > 150 due, to 0 when > 250 |
+| Speaking | 10 | due speak cards + today's learning words; `available` only when `/api/status` says speech is configured |
+| Talk | 15 | one chat; `available` only when talk is configured and AI is on |
+
+Time per item for estimates: intro 30 s, flip 8 s, cloze/listen 12 s, speak 20 s. `minutesDone` = sum of answer times (each capped at 60 s).
+
+**Sync timing (client):** on start, when the app goes to the background, after each session, every 5 minutes while open and online, and after 20 unsynced events. Back off on errors. Never blocks the UI.
+
+## 4. Function APIs (D builds, B and the voice client call)
+
+Vercel functions in `web/api/`, Web-standard handlers (`export async function GET/POST(request: Request): Promise<Response>`). Files starting with `_` are helpers, not endpoints. Inside `api/`, relative imports use the `.js` extension, and imports from `../src` are `import type` only.
+
+Every request carries `X-Access-Code`. Order of checks in every handler (`_guard.ts`): access code (401) → body size (413) → configured (503) → limits (429 / 402) → work → upstream retry once (502).
+
+| Endpoint | Request | Response | Notes |
+|---|---|---|---|
+| `GET /api/status` | – | `StatusResponse` | Also how the app checks an access code. |
+| `POST /api/sync` | `SyncRequest` | `SyncResponse` | Stores events append-only. Must fit the free tier (see below). |
+| `POST /api/speech?mode=score&ref=…` / `?mode=stt` | WAV body | `SpeechScore` / `SpeechText` | Azure Speech short-audio REST, `zh-TW`, pronunciation assessment. ≤ 15 s, ≤ 300 calls/day. |
+| `POST /api/talk` | `TalkRequest` | `TalkResponse` | Claude Haiku 5.5 on Azure Foundry. Guardrails below. |
+
+Environment variables (Vercel, encrypted): `ACCESS_CODE` (set), `AZURE_SPEECH_KEY`, `AZURE_SPEECH_REGION`, `AZURE_FOUNDRY_RESOURCE`, `AZURE_FOUNDRY_API_KEY`, `AZURE_FOUNDRY_MODEL` (deployment name), `AI_CAP_USD` (default 2), `AI_ENABLED` (default true), plus whatever the sync store needs. Missing key → that endpoint answers 503 `not-configured`, and `/api/status` reports it.
+
+**Talk guardrails (approved by Alex, all required):**
+- Monthly cap `AI_CAP_USD` = $2, counted on the server from real token usage (both calls). Refuse with 402 when spent + this message's worst case would pass the cap. `warn` at 80%.
+- Per learner message: one reply call (`max_tokens` ≈ 300, thinking off) + one correction call (small, JSON). At most one retry per call, only on 429/5xx/timeout.
+- 40 learner messages per chat (count on the server by `chatId`) → 429. Also ≤ 200 learner messages per day and ≤ 10 per minute → 429.
+- No background jobs, no tools, no streaming loops. `AI_ENABLED=false` turns Talk off on the server; the app's AI switch turns it off on the client.
+- Replies: Traditional characters, Taiwan Mandarin, at the learner's level, ≤ 2 short sentences, use the target words naturally.
+
+## 5. Voice (D)
+
+- `src/voice/record.ts`: `startRecording(onLevel?)` → `Recording` → `stop()` → `RecordingResult` with a **16 kHz mono 16-bit PCM WAV** (Web Audio capture + resample; works in iPhone Safari Home Screen apps) and the float samples.
+- `src/voice/speak.ts`: play pack audio at 1× / 0.8×; fall back to `speechSynthesis` with a `zh-TW` voice when a word has no audio.
+- `src/voice/api.ts`: typed clients for `/api/speech` and `/api/talk` that return the response or an `ApiError`.
+- `src/voice/tones.ts` (Wave 2): on-device tone checker.
+
+## 6. Interface rules (C)
+
+- Look: the v2 design (white, one indigo accent `#4F5BD5`, tone colors only on pinyin, no shadows). Port tokens and components from `App Design/mockups/src/style.css`; match the mockups screen by screen.
+- One app, two layouts: **phone** below 760 px wide (bottom tab bar, as the 390 px mockups) and **Mac** at 760 px and wider (left sidebar, as `D1-desktop`). Safe areas (`env(safe-area-inset-*)`), `100dvh`, no horizontal scroll, works in light mode; dark mode is optional.
+- Hash routes (no router dependency): `#/today`, `#/practice`, `#/talk`, `#/progress`, `#/settings`, `#/session/<mode>`, `#/word/<id>`, `#/summary`, `#/welcome`.
+- Screens get the engine from a React context. Until B's `createEngine()` is merged, use `src/ui/mock-engine.ts` (C's own mock of `Engine`, built on the fixture pack). The orchestrator swaps it for the real engine at integration.
+- Fonts: system only (`-apple-system`, `PingFang TC`, `Noto Sans TC` fallback); no web-font downloads, so the app works offline.
+- Pinyin sits under the hanzi (`ruby-position: under`), tone-colored; zhuyin optional.
