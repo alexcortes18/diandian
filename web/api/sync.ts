@@ -15,7 +15,7 @@ export const MAX_EVENTS = 2000;
 export const PAGE = 2000;
 const LOG = 'events';
 
-const KINDS: EventKind[] = ['review', 'peek', 'seed', 'verify', 'suspend', 'unsuspend', 'reset', 'talk', 'placement'];
+const KINDS: EventKind[] = ['review', 'peek', 'seed', 'verify', 'suspend', 'unsuspend', 'reset', 'talk', 'placement', 'mark'];
 const EXERCISES: Exercise[] = ['intro', 'flip', 'cloze', 'listen', 'speak', 'write', 'verify', 'placement', 'talk'];
 const CARD_TYPES: CardType[] = ['recog', 'listen', 'cloze', 'speak', 'recall', 'write'];
 const ID_RE = /^[A-Za-z0-9._:-]{1,96}$/;

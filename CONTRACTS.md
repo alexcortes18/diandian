@@ -179,3 +179,16 @@ Speaking without a speech key: the screen still records and plays back your voic
 - Always hanzi only (no pinyin, no peeking) during the test. "Not sure, skip" on every item.
 - Finish writes `seed` events per architecture §g (P(known) ≥ 0.90 → Review S 30 d spread over 60 days, unverified; 0.60–0.90 → S 7 d within 14 days; below → frontier) and one `placement` event with the result, so bands and seeds sync to every device. Never touches cards that already have reviews. Retaking only adds or adjusts unverified seeds.
 - Results (08): skill bands (Listening / Reading / Speaking, plus Vocabulary), "≈ N words you already know", "You start at <level>", button "Start learning".
+
+## 8. Hover, peek and Know / Don't know marks (Alex's request 2026-12-18)
+
+Alex: "select or hover over individual characters (or pairs if the word is a pair) and get the pinyin and English meaning; select which ones I know or don't know; the ones I don't know go red, the ones I know go green."
+
+- **Where:** every Chinese text the app shows: sentences (Word, Review back, Fill blank, Listening transcript, Talk bubbles, Summary), headwords, and the level test (Alex chose: meanings show **even before answering** in the test).
+- **How:** Mac: hover a word (≈ 250 ms) opens the bubble; moving away closes it; click pins it. iPhone: tap opens, tap elsewhere closes. The bubble shows the word (token) with tone-colored pinyin and meaning, then one row per character (hanzi, pinyin, character meaning from `chars.json`), then two buttons: **Know** (green) and **Don't know** (red), plus "Open word" for list words. Non-list Han tokens show per-character rows only.
+- **Peek rule:** opening the bubble records a `peek` only when the word's pinyin was hidden or faint (support `none`/`faint`) and the bubble stayed open ≥ 600 ms or was clicked/tapped. Hovering a word whose pinyin is already visible is free.
+- **Marks (`mark` events, synced):**
+  - Know on a word with no card → same as "I know it" (Easy intro: Review, comes back in a week or two); doesn't count toward `newPerDay`. On a word with a card → no schedule change.
+  - Don't know on a word with no card → the word jumps to the front of the New words queue (most recent mark first). On a word with a Review card → due now (shows in today's Review) and its next grade is capped at Hard.
+  - Color = the latest mark; a red word turns green by itself after its next review graded Good or Easy. Unmarked words stay uncolored. `settings.wordColors` (default on) shows or hides the colors; marks still apply.
+  - Colors are a soft underline/tint (green `--good`, red `--bad`) that never hides the tone colors of the pinyin.

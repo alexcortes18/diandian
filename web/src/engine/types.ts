@@ -112,6 +112,8 @@ export interface CharInfo {
   strokes?: number;
   /** Lowest level of a word that uses it. */
   firstLevel: LevelIndex;
+  /** Short English meanings of the character on its own (CC-CEDICT, reading matched), at most 3. */
+  meanings?: string[];
   /** Wave 2: stroke data file exists at `/content/strokes/<c>.json` (hanzi-writer format). */
   strokeData?: boolean;
   /** Wave 2: Taiwan 教育部 stroke order may differ from the data (mainland order). */
@@ -138,7 +140,8 @@ export type EventKind =
   | 'unsuspend'
   | 'reset'     // forget the card (back to New)
   | 'talk'      // a finished Talk chat: cardId `${chatId}:talk`, data { scenario, messages }
-  | 'placement'; // a finished level test: cardId `${placementId}:placement`, data: PlacementResult (bands; < 1 KB)
+  | 'placement' // a finished level test: cardId `${placementId}:placement`, data: PlacementResult (bands; < 1 KB)
+  | 'mark';     // learner marked a word Know / Don't know while reading: cardId `${wordId}:recog`, data { known: boolean, context }
 
 export type Exercise = 'intro' | 'flip' | 'cloze' | 'listen' | 'speak' | 'write' | 'verify' | 'placement' | 'talk';
 
@@ -198,6 +201,8 @@ export interface Settings {
   onboarded: boolean;
   /** How the app greets you ("Good morning, Alex"). Default null = no name. */
   name: string | null;
+  /** Show Know (green) / Don't know (red) marks on words while reading. Default true. */
+  wordColors: boolean;
 }
 
 export type StepId = 'review' | 'new' | 'speaking' | 'talk';
@@ -364,6 +369,12 @@ export interface Engine {
   supportFor(wordId: string): Support;
   /** Records a peek event (caps the next grade at Hard). */
   peek(wordId: string, context: string): Promise<void>;
+  /** Learner marks a word while reading: Know (green) or Don't know (red). See CONTRACTS §8. */
+  mark(wordId: string, known: boolean, context: string): Promise<void>;
+  /** Current mark color of a word (synchronous, for rendering): 'known' green, 'unknown' red, null none. */
+  markOf(wordId: string): 'known' | 'unknown' | null;
+  /** Character lookup (readings, parts, meanings). */
+  char(c: string): CharInfo | undefined;
   wordState(wordId: string): WordState;
 
   progress(): Promise<Progress>;
