@@ -12,7 +12,7 @@ Design: `../App Design/` · Build plan: `../App Design/Build-Plan.md` · Contrac
 |---|---|
 | Develop | `npm run dev` → http://localhost:5173 |
 | Test | `npm test` · `npm run typecheck` |
-| Deploy | `npx vercel deploy --prod` |
+| Deploy | `npm run deploy` (one archive upload: the free plan allows only 5,000 file uploads a day) |
 
 Production: https://diandian-blush.vercel.app (the access code is entered once per device).
 Secrets live only in Vercel environment variables (`npx vercel env ls`).
