@@ -220,7 +220,7 @@ Alex: "I want to focus on vocabulary: cards, cards, and learn. Something like An
 
 | FSRS card | Unlocks | Shown as |
 |---|---|---|
-| `recog` | introduced | learning / S < 1 d: ① flip · S 1–7 d: ③ meaning or ① flip · S > 7 d: ③ meaning (mostly) |
+| `recog` | introduced | first step after Learn it: ① flip · later learning steps / S < 1 d: ③ meaning or ① flip · S 1–7 d: ③ meaning or ① flip · S > 7 d: ③ meaning (mostly) |
 | `listen` | recog S ≥ 2 d | ⑤ listen & pick (hanzi options) or the existing listen (English options) |
 | `tone` | recog S ≥ 3 d | ⑥ tone game |
 | `recall` | recog S ≥ 4 d | ④ English → hanzi; once recall S ≥ 10 d and the word has ≥ 2 characters, alternate with ⑦ build |

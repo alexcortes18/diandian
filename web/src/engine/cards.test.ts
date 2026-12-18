@@ -202,9 +202,13 @@ describe('card ladder (§10)', () => {
   it('recog: intro → flip while learning or S < 1 d → meaning/flip at 1–7 d → mostly meaning above 7 d', () => {
     expect(kinds(ladder(lib, 'recog', undefined))).toEqual(['intro']);
     expect(kinds(ladder(lib, 'recog', undefined, {}, false))).toEqual([]);
-    expect(kinds(ladder(lib, 'recog', fakeRec(State.Learning, 5)))).toEqual(['flip']);
-    expect(kinds(ladder(lib, 'recog', fakeRec(State.Relearning, 20)))).toEqual(['flip']);
-    expect(kinds(ladder(lib, 'recog', fakeRec(State.Review, 0.9)))).toEqual(['flip']);
+    // first step after "Learn it" (1 review so far): flip; later learning steps mix in meaning (orchestrator change)
+    const firstStep = fakeRec(State.Learning, 5);
+    firstStep.fsrs = { ...firstStep.fsrs, reps: 1 };
+    expect(kinds(ladder(lib, 'recog', firstStep))).toEqual(['flip']);
+    expect(kinds(ladder(lib, 'recog', fakeRec(State.Learning, 5)))).toEqual(['meaning', 'flip']);
+    expect(kinds(ladder(lib, 'recog', fakeRec(State.Relearning, 20)))).toEqual(['meaning', 'flip']);
+    expect(kinds(ladder(lib, 'recog', fakeRec(State.Review, 0.9)))).toEqual(['meaning', 'flip']);
     expect(ladder(lib, 'recog', fakeRec(State.Review, 1))).toEqual([
       { kind: 'meaning', weight: 0.5 },
       { kind: 'flip', weight: 0.5 },

@@ -203,7 +203,15 @@ export function ladderKinds(core: Pick<Core, 'srs'>, w: Word, type: CardType, al
     case 'recog': {
       if (!rec || rec.fsrs.state === State.New) return allowIntro ? one('intro') : [];
       const s = rec.fsrs.stability;
-      if (isLearning(rec) || s < 1 || !meaningText(w)) return one('flip');
+      if (!meaningText(w)) return one('flip');
+      // Learning: the first step after "Learn it" is a flip; later steps mix in ③ meaning so day one isn't all flips.
+      if (isLearning(rec) || s < 1)
+        return rec.fsrs.reps >= 2
+          ? [
+              { kind: 'meaning', weight: 0.6 },
+              { kind: 'flip', weight: 0.4 },
+            ]
+          : one('flip');
       if (s <= 7)
         return [
           { kind: 'meaning', weight: 0.5 },
