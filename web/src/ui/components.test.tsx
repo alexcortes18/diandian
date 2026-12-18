@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Card, Grade } from '../engine/types';
 import { ReviewCard } from '../screens/review';
+import { WordIntroCard } from '../screens/word';
 import { GradeButtons } from './components';
 import { EngineProvider } from './engine-context';
 import { humanInterval, pinyinToZhuyin } from './format';
@@ -65,5 +66,56 @@ describe('format', () => {
     expect(pinyinToZhuyin('yuè')).toBe('ㄩㄝˋ');
     expect(pinyinToZhuyin('de')).toBe('˙ㄉㄜ');
     expect(pinyinToZhuyin('nǚ')).toBe('ㄋㄩˇ');
+  });
+});
+
+describe('Word intro: I know it · Rusty · Learn it', () => {
+  const setup = () => {
+    const engine = createMockEngine({ latency: 0, persist: false });
+    const word = engine.word('w00012')!;
+    const card: Card = { kind: 'intro', cardId: 'w00012:recog', word };
+    const answer = vi.fn(async () => ({ grade: 3 as Grade, capped: false, due: 0, interval: '10m', faded: false, again: true }));
+    const next = vi.fn();
+    render(<EngineProvider engine={engine}><PeekProvider><WordIntroCard card={card} answer={answer} next={next} /></PeekProvider></EngineProvider>);
+    return { answer, next };
+  };
+
+  it('shows three choices, Learn it is the primary', () => {
+    setup();
+    const group = screen.getByRole('group', { name: 'Do you know this word?' });
+    const buttons = [...group.querySelectorAll('button')];
+    expect(buttons.map((b) => b.textContent)).toEqual(['I know it', 'Rusty', 'Learn it']);
+    expect(buttons[2].className).not.toContain('soft');
+    expect(buttons[1].className).toContain('soft');
+  });
+
+  it('Rusty answers known + rusty', async () => {
+    const { answer, next } = setup();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Rusty' })); });
+    expect(answer).toHaveBeenCalledWith({ kind: 'intro', known: true, rusty: true });
+    expect(next).toHaveBeenCalled();
+  });
+
+  it('keys: K = I know it, R = Rusty, Space = Learn it', async () => {
+    for (const [key, outcome] of [
+      ['k', { kind: 'intro', known: true }],
+      ['r', { kind: 'intro', known: true, rusty: true }],
+      [' ', { kind: 'intro', known: false }],
+    ] as const) {
+      cleanup();
+      const { answer } = setup();
+      await act(async () => { fireEvent.keyDown(window, { key }); });
+      expect(answer).toHaveBeenCalledWith(outcome);
+    }
+  });
+
+  it('mock engine grades Rusty as Hard (learning steps) and does not count it as new', async () => {
+    const engine = createMockEngine({ latency: 0, persist: false });
+    const s = await engine.session('new');
+    const c = (await s.next())!;
+    const r = await s.answer(c, { kind: 'intro', known: true, rusty: true });
+    expect(r.grade).toBe(2);
+    expect(r.again).toBe(true);
+    expect(s.finish().newWords).toBe(0);
   });
 });

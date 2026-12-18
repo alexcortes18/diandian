@@ -1,13 +1,42 @@
 // 01 Today: minutes, the 4-step plan, week dots, Continue. On a wide Mac the current step runs in the
 // D1 side panel next to the plan.
 import { SCENARIOS } from '../../api/_scenarios';
-import type { PlanStep, Progress, Scenario, TodayPlan } from '../engine/types';
+import type { PlacementResult, PlanStep, Progress, Scenario, SkillBand, TodayPlan } from '../engine/types';
 import { Button, PlanStepRow, ProgressBar } from '../ui/components';
-import { useEngineQuery, useSettings } from '../ui/engine-context';
-import { greeting, longDate } from '../ui/format';
+import { useEngine, useEngineQuery, useSettings } from '../ui/engine-context';
+import { greeting, levelShort, longDate } from '../ui/format';
+import { Icon } from '../ui/icons';
 import { useMedia, WIDE } from '../ui/media';
 import { navigate, stepHash } from '../ui/router';
 import { SessionScreen } from './session';
+
+/** Skill bands from Progress (any device) or, failing that, the last finished level test. */
+export function skillBands(progress: Progress | undefined, last: PlacementResult | null): { listening?: SkillBand; reading?: SkillBand; speaking?: SkillBand; vocab?: SkillBand } {
+  const sk = progress?.skills ?? {};
+  return {
+    listening: sk.listening ?? last?.skills.listening,
+    reading: sk.reading ?? last?.skills.reading,
+    speaking: sk.speaking ?? last?.skills.speaking,
+    vocab: last?.skills.vocab,
+  };
+}
+
+/** "Find my level" while no test is finished; "Resume level test" while one is paused. */
+export function LevelTestCard() {
+  const engine = useEngine();
+  useSettings(); // re-render on engine changes
+  const inProgress = engine.placementInProgress();
+  if (!inProgress && engine.lastPlacement()) return null;
+  return (
+    <button type="button" className="lt-card press" onClick={() => navigate('#/placement')}>
+      <span className="t">
+        <b>{inProgress ? 'Resume level test' : 'Find my level'}</b>
+        <small>{inProgress ? 'Pick up where you left off' : 'About 15 min · pause any time'}</small>
+      </span>
+      <span className="go">{inProgress ? 'Resume' : 'Start'}<Icon name="chevron" size={18} stroke={2} /></span>
+    </button>
+  );
+}
 
 const DAYS = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
 const DAY_NAMES = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
@@ -51,9 +80,10 @@ function TodayPage({ plan, progress, scenario, now, onOpen }: {
   plan: TodayPlan; progress?: Progress; scenario?: Scenario; now?: PlanStep; onOpen: (s: PlanStep) => void;
 }) {
   const settings = useSettings();
+  const engine = useEngine();
   const d = new Date();
   const dow = (d.getDay() + 6) % 7;
-  const skills = progress?.skills ?? {};
+  const skills = skillBands(progress, engine.lastPlacement());
   const hasSkills = !!(skills.listening || skills.reading || skills.speaking);
   const sub = (s: PlanStep) => {
     if (!s.available) return s.note ?? 'Not available';
@@ -71,6 +101,8 @@ function TodayPage({ plan, progress, scenario, now, onOpen }: {
         </div>
         <a href="#/settings" className="avatar press" aria-label="Settings" onClick={(e) => { e.preventDefault(); navigate('#/settings'); }}>{settings.name ? [...settings.name][0].toUpperCase() : '點'}</a>
       </header>
+
+      <LevelTestCard />
 
       <div className="today-card">
         <div className="lbl">Today</div>
@@ -95,9 +127,9 @@ function TodayPage({ plan, progress, scenario, now, onOpen }: {
           </div>
           {hasSkills && (
             <div className="levels-line">
-              {skills.listening && <>Listening <b>L{skills.listening.level}</b></>}
-              {skills.reading && <> · Reading <b>L{skills.reading.level}</b></>}
-              {skills.speaking && <> · Speaking <b>L{skills.speaking.level}</b></>}
+              {[['Listening', skills.listening], ['Reading', skills.reading], ['Speaking', skills.speaking]]
+                .filter((x): x is [string, SkillBand] => !!x[1])
+                .map(([name, b], i) => <span key={name}>{i > 0 && ' · '}{name} <b>{levelShort(b.level)}</b></span>)}
             </div>
           )}
         </div>

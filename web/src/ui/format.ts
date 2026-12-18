@@ -132,3 +132,17 @@ export function minutesLabel(min: number): string {
 export function chars(s: string): string[] { return [...s]; }
 
 export function isHan(c: string): boolean { return /\p{Script=Han}/u.test(c); }
+
+/** TOCFL level, short: 0 → "N1", 2 → "L1", 6 → "L5". */
+export function levelShort(i: number): string {
+  return i <= 1 ? `N${i + 1}` : `L${i - 1}`;
+}
+/** Rough CEFR match of a TOCFL level (Novice levels sit below A1). */
+export function levelCefr(i: number): string {
+  return ['Pre-A1', 'Pre-A1', 'A1', 'A2', 'B1', 'B2', 'C1'][i] ?? '';
+}
+/** "18 Dec 2026" from an ISO time. */
+export function shortDate(iso: string): string {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+}

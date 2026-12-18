@@ -1,4 +1,4 @@
-// 11 Word: new-word intro inside the New words step ("I know it" / "Learn it"), and word detail
+// 11 Word: new-word intro inside the New words step ("I know it" / "Rusty" / "Learn it"), and word detail
 // (from peeks, search, Progress) at #/word/<id>.
 import { useMemo, useState } from 'react';
 import type { Word, WordState } from '../engine/types';
@@ -91,25 +91,31 @@ function WordBody({ word, state }: { word: Word; state: WordState | null }) {
   );
 }
 
-/** New words step: meet the word, then "Learn it" (learning steps) or "I know it" (Easy). */
+/** New words step: meet the word, then "Learn it" (learning steps), "Rusty" (I know it but need to review it:
+ *  short steps, then a short interval) or "I know it" (Easy). */
 export function WordIntroCard({ card, answer, next }: CardProps<'intro'>) {
-  const [busy, setBusy] = useState<null | 'know' | 'learn'>(null);
-  const go = async (known: boolean) => {
+  const [busy, setBusy] = useState<null | 'know' | 'rusty' | 'learn'>(null);
+  const go = async (choice: 'know' | 'rusty' | 'learn') => {
     if (busy) return;
-    setBusy(known ? 'know' : 'learn');
-    await answer({ kind: 'intro', known });
+    setBusy(choice);
+    await answer(choice === 'learn' ? { kind: 'intro', known: false } : choice === 'rusty' ? { kind: 'intro', known: true, rusty: true } : { kind: 'intro', known: true });
     next();
   };
-  useKeys({ Enter: () => void go(false), ' ': () => void go(false), k: () => void go(true), '1': () => void go(true), '2': () => void go(false) });
+  useKeys({
+    Enter: () => void go('learn'), ' ': () => void go('learn'), k: () => void go('know'), r: () => void go('rusty'),
+    '1': () => void go('know'), '2': () => void go('rusty'), '3': () => void go('learn'),
+  });
   return (
     <div className="card">
       <div className="stage fade-in"><WordBody word={card.word} state={null} /></div>
       <div className="dock">
-        <div className="dock split" style={{ padding: 0 }}>
-          <Button variant="soft" busy={busy === 'know'} disabled={!!busy} onClick={() => void go(true)}>I know it</Button>
-          <Button busy={busy === 'learn'} disabled={!!busy} onClick={() => void go(false)}>Learn it</Button>
+        <div className="intro-btns" role="group" aria-label="Do you know this word?">
+          <Button variant="soft" busy={busy === 'know'} disabled={!!busy} onClick={() => void go('know')}>I know it</Button>
+          <Button variant="soft" busy={busy === 'rusty'} disabled={!!busy} onClick={() => void go('rusty')}
+            title="I know it, but I haven't used it in a while: review it soon">Rusty</Button>
+          <Button busy={busy === 'learn'} disabled={!!busy} onClick={() => void go('learn')}>Learn it</Button>
         </div>
-        <div className="keys">Space learns it · K I know it</div>
+        <div className="keys">K I know it · R Rusty, review it soon · Space learns it</div>
       </div>
     </div>
   );

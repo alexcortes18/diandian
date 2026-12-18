@@ -1,9 +1,9 @@
 // Shared v2 components: Button, Option, GradeButtons, ProgressBar, Pill, PlanStepRow, TopBar, ModeToggle,
-// Switch, Segmented, Toast.
-import { useEffect, useState, type ButtonHTMLAttributes, type ReactNode } from 'react';
-import type { Grade, PlanStep, ReadingMode } from '../engine/types';
+// Switch, Segmented, Toast, Confirm, SkillBands.
+import { useEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from 'react';
+import type { Grade, PlanStep, ReadingMode, SkillBand } from '../engine/types';
 import { useEngine, useSettings } from './engine-context';
-import { humanInterval } from './format';
+import { humanInterval, levelCefr, levelShort } from './format';
 import { Icon } from './icons';
 import { goBack } from './router';
 
@@ -152,4 +152,53 @@ export function useToast(): [ReactNode, (msg: string) => void] {
     return () => clearTimeout(t);
   }, [msg]);
   return [msg ? <div className="toast" role="status">{msg}</div> : null, setMsg];
+}
+
+/** A small centered confirm dialog. Esc / outside tap cancels, Enter confirms. */
+export function Confirm({ title, body, confirm, cancel = 'Cancel', onConfirm, onCancel, danger }: {
+  title: string; body?: ReactNode; confirm: string; cancel?: string; onConfirm: () => void; onCancel: () => void; danger?: boolean;
+}) {
+  const ok = useRef<HTMLButtonElement>(null);
+  const cancelRef = useRef(onCancel);
+  cancelRef.current = onCancel;
+  useEffect(() => {
+    ok.current?.focus();
+    const on = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancelRef.current(); }
+    };
+    window.addEventListener('keydown', on, true);
+    return () => window.removeEventListener('keydown', on, true);
+  }, []);
+  return (
+    <div className="overlay center" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title"
+      onPointerDown={(e) => { if (e.target === e.currentTarget) onCancel(); }}>
+      <div className="confirm">
+        <b id="confirm-title">{title}</b>
+        {body && <p>{body}</p>}
+        <div className="row">
+          <Button variant="soft" onClick={onCancel}>{cancel}</Button>
+          <button ref={ok} type="button" className={`btn press${danger ? ' danger' : ''}`} onClick={onConfirm}>{confirm}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Skill bands as in 08 Results: name, "L2 · A2", and a 7-step ladder (one step per TOCFL level). */
+export function SkillBands({ bands }: { bands: { name: string; band?: SkillBand }[] }) {
+  return (
+    <div className="skills">
+      {bands.map(({ name, band }) => (
+        <div className="sk" key={name} aria-label={band ? `${name}: ${band.label}` : `${name}: not measured`}>
+          <div className="l">
+            <b>{name}</b>
+            {band ? <span>{levelShort(band.level)} <small>· {levelCefr(band.level)}</small></span> : <span className="faint">Not measured</span>}
+          </div>
+          <div className="lad" aria-hidden="true">
+            {[0, 1, 2, 3, 4, 5, 6].map((i) => <i key={i} className={band && i <= band.level ? 'on' : ''} />)}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
 }

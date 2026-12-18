@@ -1,19 +1,21 @@
 // App shell: engine init, hash routes, phone layout (bottom tabs) and Mac layout (sidebar, ⌘K search).
 import { useEffect, useState } from 'react';
 import type { Engine } from './engine/types';
+import { isSignedIn } from './ui/auth';
 import { EngineProvider, useEngine, useSettings } from './ui/engine-context';
 import { MAC, useMedia } from './ui/media';
 import { Sidebar, Tabbar, type TabKey } from './ui/nav';
 import { PeekProvider } from './ui/ruby';
 import { navigate, useRoute, type Route } from './ui/router';
+import { PlacementScreen } from './screens/placement';
 import { PracticeScreen } from './screens/practice';
 import { ProgressScreen, WordSearch } from './screens/progress';
 import { SessionScreen } from './screens/session';
 import { SettingsScreen } from './screens/settings';
+import { SignInScreen } from './screens/signin';
 import { SummaryScreen } from './screens/summary';
 import { TalkScreen } from './screens/talk';
 import { TodayScreen } from './screens/today';
-import { WelcomeScreen } from './screens/welcome';
 import { WordScreen } from './screens/word';
 
 export function App({ engine }: { engine: Engine }) {
@@ -64,11 +66,12 @@ export function Shell() {
   const mac = useMedia(MAC);
   const [search, setSearch] = useState(false);
 
-  // First run → Welcome.
+  // Signed out → the sign-in screen only (#/welcome). Signed in → never back to it.
+  const signedIn = isSignedIn(settings);
   useEffect(() => {
-    if (!settings.onboarded && route.name !== 'welcome') navigate('#/welcome', { replace: true });
-    if (settings.onboarded && route.name === 'welcome') navigate('#/today', { replace: true });
-  }, [settings.onboarded, route.name]);
+    if (!signedIn && route.name !== 'welcome') navigate('#/welcome', { replace: true });
+    if (signedIn && route.name === 'welcome') navigate('#/today', { replace: true });
+  }, [signedIn, route.name]);
 
   // New screen → top of the page.
   const key = JSON.stringify(route);
@@ -85,7 +88,8 @@ export function Shell() {
   }, []);
   useEffect(() => { setSearch(false); }, [key]);
 
-  if (route.name === 'welcome' || !settings.onboarded) return <WelcomeScreen />;
+  if (!signedIn) return <SignInScreen />;
+  if (route.name === 'welcome') return null; // redirecting to Today
 
   const tab = tabOf(route);
   const screen = <Screen route={route} />;
@@ -109,7 +113,8 @@ function Screen({ route }: { route: Route }) {
     case 'session': return <SessionScreen key={route.mode} mode={route.mode} />;
     case 'word': return <WordScreen key={route.id + (route.say ? ':say' : '')} id={route.id} say={route.say} />;
     case 'summary': return <SummaryScreen />;
-    case 'welcome': return <WelcomeScreen />;
+    case 'placement': return <PlacementScreen />;
+    case 'welcome': return null;
   }
 }
 

@@ -1,14 +1,18 @@
 // 10 Progress: words known, levels, words faded, week, forecast, and word search (any word → 11).
 import { useEffect, useRef, useState } from 'react';
 import type { Word } from '../engine/types';
+import { SkillBands } from '../ui/components';
 import { useEngine, useEngineQuery } from '../ui/engine-context';
+import { shortDate } from '../ui/format';
 import { Icon } from '../ui/icons';
 import { navigate } from '../ui/router';
 import { Pinyin } from '../ui/ruby';
+import { skillBands } from './today';
 
 const WEEKDAY = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
 export function ProgressScreen() {
+  const engine = useEngine();
   const { data: p } = useEngineQuery((e) => e.progress());
   if (!p) return <div className="page" aria-busy="true" />;
   const known = p.levels.reduce((n, l) => n + l.known, 0);
@@ -18,7 +22,10 @@ export function ProgressScreen() {
   const days = p.week.filter(Boolean).length;
   const max = Math.max(1, ...p.forecast);
   const today = new Date().getDay();
-  const sk = p.skills;
+  const last = engine.lastPlacement();
+  const sk = skillBands(p, last);
+  const measured = !!(sk.listening || sk.reading || sk.speaking || sk.vocab);
+  const inProgress = engine.placementInProgress();
 
   return (
     <div className="page">
@@ -43,11 +50,16 @@ export function ProgressScreen() {
         <div><b>{days}</b><small>Days this week</small></div>
       </div>
 
-      <div className="levels-line" style={{ fontSize: 14, marginTop: 22 }}>
-        {sk.listening || sk.reading || sk.speaking ? (
-          <>Listening <b>{sk.listening ? `L${sk.listening.level}` : '–'}</b> · Reading <b>{sk.reading ? `L${sk.reading.level}` : '–'}</b> · Speaking <b>{sk.speaking ? `L${sk.speaking.level}` : '–'}</b></>
-        ) : <>Skill levels come with the placement test in the next update.</>}
-      </div>
+      <div className="sec-label">Skills{last ? <span className="faint"> · level test {shortDate(last.finished)}</span> : null}</div>
+      {measured ? (
+        <SkillBands bands={[
+          { name: 'Listening', band: sk.listening }, { name: 'Reading', band: sk.reading },
+          { name: 'Speaking', band: sk.speaking }, { name: 'Vocabulary', band: sk.vocab },
+        ]} />
+      ) : <p className="skills-empty">A 25-minute level test measures listening, reading and speaking.</p>}
+      <button type="button" className="text-btn accent press retake" onClick={() => navigate('#/placement')}>
+        {inProgress ? 'Resume level test' : measured ? 'Retake level test' : 'Find my level'}
+      </button>
 
       <div className="fc">
         <div>Next 7 days · <b>{p.forecast[1] ?? 0} reviews</b> <span>tomorrow</span></div>

@@ -1,12 +1,13 @@
 // In-memory Engine on the 15-word fixture pack, so every screen works in `npm run dev` before the real
 // engine (src/engine, agent B) is wired in. Believable, not exact: a simplified scheduler stands in for FSRS.
 import type {
-  Card, CardId, CardType, Engine, Grade, GradeResult, LevelIndex, Manifest, Outcome, Progress, Sentence, Session,
+  Card, CardId, CardType, Engine, Grade, GradeResult, LevelIndex, Manifest, Outcome, PlacementResult, Progress, Sentence, Session,
   SessionMode, SessionSummary, Settings, Support, SyncResult, TodayPlan, Word, WordState,
 } from '../engine/types';
 import { LEVEL_NAMES } from '../engine/types';
 import { fixtureManifest, fixtureSentences, fixtureWords } from '../fixtures/pack';
 import { shortInterval, stripTones } from './format';
+import { createMockPlacement } from './mock-placement';
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 type CState = 'new' | 'learning' | 'review' | 'relearning';
@@ -24,6 +25,10 @@ export interface MockOptions {
   words?: Word[];
   sentences?: Sentence[];
   manifest?: Manifest;
+  /** Level test includes the Speaking section (default: when an access code is saved). */
+  speech?: boolean;
+  /** A finished level test to start with (default none). */
+  placement?: PlacementResult | null;
 }
 
 const DEFAULT_SETTINGS: Settings = {
@@ -64,6 +69,9 @@ export function createMockEngine(opts: MockOptions = {}): Engine {
   let last: SyncResult | null = null;
   let unsynced = 0;
   let sessionCount = 0;
+  let placementCount = 0;
+  let livePlacement: ReturnType<typeof createMockPlacement> | null = null;
+  let lastPlacement: PlacementResult | null = opts.placement ?? null;
 
   if (persist) {
     try { const s = localStorage.getItem(SETTINGS_KEY); if (s) settings = { ...settings, ...JSON.parse(s) }; } catch { /* private mode */ }
@@ -171,7 +179,7 @@ export function createMockEngine(opts: MockOptions = {}): Engine {
 
   function gradeOf(card: Card, o: Outcome): Grade {
     switch (o.kind) {
-      case 'intro': return o.known ? 4 : 3;
+      case 'intro': return o.known ? (o.rusty ? 2 : 4) : 3;
       case 'flip': return o.grade;
       case 'verify': return o.known ? 3 : 1;
       case 'speak':
@@ -335,9 +343,17 @@ export function createMockEngine(opts: MockOptions = {}): Engine {
       return `${manifest.audioBase}${'tokens' in item ? 's' : 'w'}/${item.id}.m4a`;
     },
     tokenize: (text) => [{ t: text }],
-    async placement() { throw new Error('The level test is not built yet.'); },
-    placementInProgress: () => false,
-    lastPlacement: () => null,
+    async placement(o) {
+      if (!livePlacement || livePlacement.finished || o?.restart) {
+        livePlacement = createMockPlacement({
+          now, wait, speech: opts.speech ?? !!settings.accessCode, onChange: emit,
+          onFinish: (r) => { lastPlacement = r; livePlacement = null; unsynced++; emit(); },
+        }, ++placementCount);
+      }
+      return wait(livePlacement);
+    },
+    placementInProgress: () => !!livePlacement && !livePlacement.finished,
+    lastPlacement: () => lastPlacement,
     async recordTalk() { await wait(undefined); },
     today,
     session,
@@ -368,7 +384,8 @@ export function createMockEngine(opts: MockOptions = {}): Engine {
       });
       return wait({
         levels, faded: words.filter((w) => support(w.id) === 'none').length, reviewsToday: t.length,
-        minutesToday: Math.round(t.reduce((m, a) => m + Math.min(a.ms, 60_000), 0) / MIN), week: week(), forecast, skills: {},
+        minutesToday: Math.round(t.reduce((m, a) => m + Math.min(a.ms, 60_000), 0) / MIN), week: week(), forecast,
+        skills: lastPlacement ? { listening: lastPlacement.skills.listening, reading: lastPlacement.skills.reading, speaking: lastPlacement.skills.speaking } : {},
       });
     },
     settings: () => settings,

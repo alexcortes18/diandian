@@ -1,13 +1,16 @@
-// 15 Settings: study goal, reading support, audio, writing, AI guardrails, access code, sync, install, version.
-import { useEffect, useState } from 'react';
+// 15 Settings: account (sign in / out), study goal, reading support, audio, writing, AI guardrails, level test,
+// sync, install, version.
+import { useState } from 'react';
 import pkg from '../../package.json';
-import type { ApiResult, ReadingMode, StatusResponse } from '../engine/types';
-import { Button, ProgressBar, Segmented, Switch, TopBar, useToast } from '../ui/components';
+import type { ReadingMode } from '../engine/types';
+import { signOut } from '../ui/auth';
+import { Confirm, ProgressBar, Segmented, Switch, TopBar, useToast } from '../ui/components';
 import { useEngine, useEngineVersion, useSettings } from '../ui/engine-context';
 import { Icon } from '../ui/icons';
-import { timeAgo } from '../ui/format';
+import { levelShort, shortDate, timeAgo } from '../ui/format';
 import { useMedia, MAC } from '../ui/media';
-import { fetchStatus } from '../ui/status';
+import { navigate } from '../ui/router';
+import { useApiStatus } from '../ui/status';
 
 function Select<T extends number>({ label, value, options, unit, onChange }: { label: string; value: T; options: T[]; unit?: string; onChange: (v: T) => void }) {
   return (
@@ -29,19 +32,10 @@ export function SettingsScreen() {
   const [toast, show] = useToast();
   const set = (p: Parameters<typeof engine.setSettings>[0]) => void engine.setSettings(p);
 
-  // access code
-  const [code, setCode] = useState(s.accessCode ?? '');
-  const [status, setStatus] = useState<ApiResult<StatusResponse> | null>(null);
-  const [checking, setChecking] = useState(false);
-  const check = async (c = code.trim(), force = true) => {
-    if (!c) { setStatus(null); return; }
-    setChecking(true);
-    const r = await fetchStatus(c, force);
-    setChecking(false);
-    setStatus(r);
-    if ((r.ok || r.status === 0) && c !== s.accessCode) set({ accessCode: c });
-  };
-  useEffect(() => { if (s.accessCode) void check(s.accessCode, false); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  // account
+  const api = useApiStatus(s.accessCode);
+  const status = api.result;
+  const [confirmOut, setConfirmOut] = useState(false);
 
   // sync
   const [syncing, setSyncing] = useState(false);
@@ -50,16 +44,41 @@ export function SettingsScreen() {
     setSyncing(true);
     const r = await engine.sync();
     setSyncing(false);
-    show(r.ok ? `Synced · ${r.pushed} sent, ${r.pulled} received` : r.error === 'offline' ? "You're offline" : r.error === 'unauthorized' ? 'Add a working access code first' : r.error === 'not-configured' ? 'Sync is not set up on the server yet' : 'Sync failed, will retry');
+    show(r.ok ? `Synced · ${r.pushed} sent, ${r.pulled} received` : r.error === 'offline' ? "You're offline" : r.error === 'unauthorized' ? 'Sign in first' : r.error === 'not-configured' ? 'Sync is not set up on the server yet' : 'Sync failed, will retry');
   };
 
   const data = status?.ok ? status.data : null;
+  const placement = engine.lastPlacement();
+  const inProgress = engine.placementInProgress();
   const budget = data?.budget;
   const standalone = typeof window !== 'undefined' && (window.matchMedia?.('(display-mode: standalone)').matches || (navigator as unknown as { standalone?: boolean }).standalone === true);
 
   return (
     <section className="sub">
       <TopBar title="Settings" fallback="#/today" back={mac ? 'none' : 'back'} right={<span className="spacer" />} />
+
+      <div className="grp"><div className="label">Account</div>
+        {s.accessCode ? (
+          <div className="r">
+            <span>Signed in
+              <span className="sub-note">
+                {api.loading ? 'Checking…'
+                  : !status ? 'Code saved on this device'
+                  : status.ok ? <>Sync {status.data.configured.sync ? '✓' : '–'} · Speech {status.data.configured.speech ? '✓' : 'needs key'} · Talk {status.data.configured.talk ? '✓' : 'needs key'}</>
+                  : status.status === 0 ? 'Offline · will check again later'
+                  : status.error.code === 'unauthorized' ? <span className="bad-text">This code no longer works. Sign out, then sign in again.</span>
+                  : "Can't reach the server right now"}
+              </span>
+            </span>
+            <button type="button" className="text-btn press" onClick={() => setConfirmOut(true)}>Sign out</button>
+          </div>
+        ) : (
+          <div className="r">
+            <span>Not signed in<span className="sub-note">Sync, speaking scores and Talk need your access code.</span></span>
+            <button type="button" className="text-btn accent press" onClick={() => void signOut(engine)}>Sign in</button>
+          </div>
+        )}
+      </div>
 
       <div className="grp"><div className="label">Study</div>
         <label className="r"><span>Your name</span>
@@ -98,40 +117,30 @@ export function SettingsScreen() {
         <div className="bud">
           <div className="l">Monthly budget<span>${(budget?.capUsd ?? 2).toFixed(2)}</span></div>
           <ProgressBar value={budget ? budget.spentUsd / budget.capUsd : 0} label="Budget used" />
-          <small>{budget ? `$${budget.spentUsd.toFixed(2)} used this month${budget.blocked ? ' · Talk is paused until next month' : budget.warn ? ' · over 80%' : ''}` : 'Shown once the access code is checked'}</small>
+          <small>{budget ? `$${budget.spentUsd.toFixed(2)} used this month${budget.blocked ? ' · Talk is paused until next month' : budget.warn ? ' · over 80%' : ''}` : s.accessCode ? 'Shown once the server answers' : 'Shown once you sign in'}</small>
         </div>
         <div className="r">Max messages per chat<span className="v">40</span></div>
       </div>
 
-      <div className="grp"><div className="label">Access code</div>
-        <div className="r col">
-          <div className="code-row">
-            <input type="password" value={code} placeholder="Your access code" aria-label="Access code" autoComplete="off"
-              autoCapitalize="off" autoCorrect="off" spellCheck={false}
-              onChange={(e) => { setCode(e.target.value); setStatus(null); }} onKeyDown={(e) => e.key === 'Enter' && void check()} />
-            <Button variant="soft" busy={checking} onClick={() => void check()}>Check</Button>
-          </div>
-          <div className="status-line" aria-live="polite">
-            {!status && !checking && (s.accessCode ? 'Saved on this device only.' : 'Needed for sync, speaking scores and Talk.')}
-            {checking && 'Checking…'}
-            {status && !checking && (status.ok
-              ? <>
-                  <span className="ok">Works</span> ·
-                  <span>Sync {data!.configured.sync ? '✓' : '–'}</span> ·
-                  <span>Speech {data!.configured.speech ? '✓' : 'needs key'}</span> ·
-                  <span>Talk {data!.configured.talk ? '✓' : 'needs key'}</span>
-                </>
-              : status.status === 0
-                ? <span>Offline · saved, will check later</span>
-                : <span className="bad">{status.error.code === 'unauthorized' ? "That code didn't work" : status.error.message}</span>)}
-          </div>
+      <div className="grp"><div className="label">Level</div>
+        <div className="r">
+          <span>{inProgress ? 'Level test paused' : 'Level test'}
+            <span className="sub-note">
+              {placement
+                ? <>{shortDate(placement.finished)} · Listening {levelShort(placement.skills.listening.level)} · Reading {levelShort(placement.skills.reading.level)}{placement.skills.speaking ? <> · Speaking {levelShort(placement.skills.speaking.level)}</> : null} · Vocabulary {levelShort(placement.skills.vocab.level)}</>
+                : inProgress ? 'Resume where you left off' : 'Not taken yet · about 15 min'}
+            </span>
+          </span>
+          <button type="button" className="text-btn accent press" style={{ whiteSpace: 'nowrap' }} onClick={() => navigate('#/placement')}>
+            {inProgress ? 'Resume' : placement ? 'Retake level test' : 'Find my level'}
+          </button>
         </div>
       </div>
 
       <div className="grp"><div className="label">Sync</div>
         <div className="r">
           <span>{last?.at ? `Last synced ${timeAgo(last.at)}` : 'Not synced yet'}
-            {last && !last.ok && <span className="sub-note">{last.error === 'offline' ? 'Offline' : last.error === 'unauthorized' ? 'Needs a working access code' : last.error === 'not-configured' ? 'Not set up on the server yet' : 'Last try failed'}</span>}
+            {last && !last.ok && <span className="sub-note">{last.error === 'offline' ? 'Offline' : last.error === 'unauthorized' ? 'Needs you to sign in' : last.error === 'not-configured' ? 'Not set up on the server yet' : 'Last try failed'}</span>}
           </span>
           <button type="button" className="text-btn accent press" onClick={() => void syncNow()} disabled={syncing} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <Icon name="sync" size={16} />{syncing ? 'Syncing…' : 'Sync now'}
@@ -148,15 +157,15 @@ export function SettingsScreen() {
         </div>
       )}
 
-      <div className="grp"><div className="label">Placement</div>
-        <div className="r"><span className="faint">Find my level</span><span className="v">Next update</span></div>
-      </div>
-
       <div className="grp" style={{ marginBottom: 24 }}><div className="label">About</div>
         <div className="r">Version<span className="v num">{pkg.version}{data ? ` · server ${data.version.slice(0, 7)}` : ''}</span></div>
         <div className="r">Content<span className="v num">{engine.manifest.version} · {engine.manifest.counts.words.toLocaleString('en-US')} words</span></div>
       </div>
       {toast}
+      {confirmOut && (
+        <Confirm title="Sign out on this device?" body="The access code is forgotten here. Your answers stay on this device and sync again after you sign back in."
+          confirm="Sign out" onConfirm={() => { setConfirmOut(false); void signOut(engine); }} onCancel={() => setConfirmOut(false)} />
+      )}
     </section>
   );
 }

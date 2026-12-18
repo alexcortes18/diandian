@@ -11,6 +11,7 @@ export type Route =
   | { name: 'session'; mode: SessionMode }
   | { name: 'word'; id: string; say?: boolean }
   | { name: 'summary' }
+  | { name: 'placement' }
   | { name: 'welcome' };
 
 const MODES: SessionMode[] = ['review', 'new', 'speaking', 'cloze', 'listening', 'mixed', 'verify'];
@@ -25,6 +26,7 @@ export function parseRoute(hash: string): Route {
     case 'settings': return { name: 'settings' };
     case 'summary': return { name: 'summary' };
     case 'welcome': return { name: 'welcome' };
+    case 'placement': return { name: 'placement' };
     case 'session':
       return MODES.includes(a as SessionMode) ? { name: 'session', mode: a as SessionMode } : { name: 'today' };
     case 'word':
