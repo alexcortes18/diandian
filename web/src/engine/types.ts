@@ -483,3 +483,29 @@ export interface RecordingResult {
   sampleRate: 16000;
   durationMs: number;
 }
+
+/** src/voice/tones.ts → `checkTones(pcm, sampleRate, expected): ToneResult | null` (null = can't judge, e.g. silence). Wave 2. */
+export interface ToneResult {
+  syllables: { expected: Tone; detected: Tone | null; ok: boolean; /** Pitch contour, semitones re. speaker median, ~10 points. */ contour: number[] }[];
+  /** Fraction of syllables with the right tone, 0–1. */
+  correct: number;
+}
+
+/** What every client call in src/voice/api.ts returns. */
+export type ApiResult<T> =
+  | { ok: true; data: T }
+  | { ok: false; status: number; error: ApiError['error'] };
+
+/** A Talk scenario. Defined in `web/api/_scenarios.ts` (pure data, imported by both the server and the app). */
+export interface Scenario {
+  key: string;            // "ordering-bubble-tea"
+  title: string;          // "Order bubble tea"
+  titleZh: string;        // "點飲料"
+  level: LevelIndex;      // lowest level it suits
+  /** What the learner should get done, in English, one line. */
+  goal: string;
+  /** The AI's first line, Traditional characters. */
+  opening: string;
+  /** Useful words (hanzi) to practise. */
+  words: string[];
+}

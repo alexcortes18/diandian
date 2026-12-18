@@ -125,12 +125,35 @@ Environment variables (Vercel, encrypted): `ACCESS_CODE` (set), `AZURE_SPEECH_KE
 - No background jobs, no tools, no streaming loops. `AI_ENABLED=false` turns Talk off on the server; the app's AI switch turns it off on the client.
 - Replies: Traditional characters, Taiwan Mandarin, at the learner's level, ≤ 2 short sentences, use the target words naturally.
 
-## 5. Voice (D)
+## 5. Voice (D builds, C uses)
 
-- `src/voice/record.ts`: `startRecording(onLevel?)` → `Recording` → `stop()` → `RecordingResult` with a **16 kHz mono 16-bit PCM WAV** (Web Audio capture + resample; works in iPhone Safari Home Screen apps) and the float samples.
-- `src/voice/speak.ts`: play pack audio at 1× / 0.8×; fall back to `speechSynthesis` with a `zh-TW` voice when a word has no audio.
-- `src/voice/api.ts`: typed clients for `/api/speech` and `/api/talk` that return the response or an `ApiError`.
-- `src/voice/tones.ts` (Wave 2): on-device tone checker.
+Exact exports, so screens and voice code meet without waiting for each other:
+
+```ts
+// src/voice/record.ts — 16 kHz mono 16-bit PCM WAV via Web Audio (works in iPhone Home Screen apps;
+// the AudioContext is created/resumed inside the tap that starts recording)
+export function canRecord(): boolean;
+export function startRecording(onLevel?: (level0to1: number) => void): Promise<Recording>;
+
+// src/voice/speak.ts — pack audio at 1× / 0.8×; falls back to speechSynthesis (zh-TW voice) when src is null
+export function play(src: string | null, opts?: { rate?: 1 | 0.8; fallbackText?: string }): Promise<void>;
+export function speakText(text: string, rate?: number): Promise<void>;
+export function stopAudio(): void;
+
+// src/voice/api.ts — never throws; offline → { ok: false, status: 0, error: { code: 'upstream', … } }
+export function getStatus(code: string): Promise<ApiResult<StatusResponse>>;
+export function scoreSpeech(wav: Blob, ref: string, code: string): Promise<ApiResult<SpeechScore>>;
+export function transcribe(wav: Blob, code: string): Promise<ApiResult<SpeechText>>;
+export function talk(req: TalkRequest, code: string): Promise<ApiResult<TalkResponse>>;
+
+// src/voice/tones.ts — Wave 1: a stub that returns null; Wave 2: the real on-device tone checker
+export function checkTones(pcm: Float32Array, sampleRate: number, expected: Tone[]): ToneResult | null;
+
+// web/api/_scenarios.ts — pure data (no Node imports), imported by /api/talk and by the Talk screen
+export const SCENARIOS: Scenario[];
+```
+
+Speaking without a speech key: the screen still records and plays back your voice and shows the tone result when available, and says "Scores need the speech key" instead of a score. Talk without an AI key: the scenario list shows, and starting a chat says "Talk needs the AI key".
 
 ## 6. Interface rules (C)
 
