@@ -14,7 +14,17 @@ createRoot(document.getElementById('root')!).render(
 );
 
 // Installed app updates: look for a new version whenever the app comes to the front (and hourly while open).
-// In autoUpdate mode the new version activates and the page reloads; answers are already saved per answer.
+// The new service worker activates at once (skipWaiting + clientsClaim); when it takes control of this page we
+// reload once so the new code runs. Answers are already saved per answer, so a reload loses nothing.
+if ('serviceWorker' in navigator) {
+  const hadController = !!navigator.serviceWorker.controller; // false on the very first visit: no reload then
+  let reloading = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || reloading) return;
+    reloading = true;
+    window.location.reload();
+  });
+}
 registerSW({
   immediate: true,
   onRegisteredSW(_url, registration) {

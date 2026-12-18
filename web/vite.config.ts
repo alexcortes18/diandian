@@ -26,6 +26,10 @@ export default defineConfig({
         ],
       },
       workbox: {
+        // A new version takes over at once (no waiting for every tab to close); main.tsx reloads the page once.
+        skipWaiting: true,
+        clientsClaim: true,
+        cleanupOutdatedCaches: true,
         // App shell is precached; the content pack and audio are cached at runtime.
         globPatterns: ['**/*.{js,css,html,svg,png,woff2}'],
         globIgnores: ['content/**'],
