@@ -104,6 +104,10 @@ export class ContentPack {
   char(c: string): CharInfo | undefined {
     return this.charInfo.get(c);
   }
+  /** Every character of chars.json (for build-the-word distractors). */
+  allChars(): IterableIterator<CharInfo> {
+    return this.charInfo.values();
+  }
   /** Level-test pseudowords: the pack's bank, or a weaker one generated here (same recombination rule,
    *  checked against list forms and sentence text only) when the pack has none. */
   get placementBank(): PlacementBank {

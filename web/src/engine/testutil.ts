@@ -2,6 +2,7 @@
 import { fixtureFetch } from '../fixtures/pack';
 import type {
   AnswerEvent,
+  CharInfo,
   LevelIndex,
   Manifest,
   PlacementBank,
@@ -273,14 +274,14 @@ export function placementPack(o: { perLevel?: number; sentPerLevel?: number; ban
 }
 
 /** Serves a pack like /content/*, counting requests per file. */
-export function packFetch(pack: { manifest: Manifest; words: Word[]; sentences: Sentence[]; placement?: PlacementBank }) {
+export function packFetch(pack: { manifest: Manifest; words: Word[]; sentences: Sentence[]; placement?: PlacementBank; chars?: CharInfo[] }) {
   const counts: Record<string, number> = {};
   let offline = false;
   const files: Record<string, unknown> = {
     'manifest.json': pack.manifest,
     [pack.manifest.files.words]: pack.words,
     [pack.manifest.files.sentences]: pack.sentences,
-    [pack.manifest.files.chars]: [],
+    [pack.manifest.files.chars]: pack.chars ?? [],
   };
   if (pack.manifest.files.placement && pack.placement) files[pack.manifest.files.placement] = pack.placement;
   const f = (async (input: RequestInfo | URL) => {

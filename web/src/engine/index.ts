@@ -2,10 +2,14 @@
 import { ContentPack, EMPTY_MANIFEST, loadContent } from './content';
 import { EngineDB, META } from './db';
 import { displaySupport, peeksInWindow, supportFor as tableSupport } from './ruby';
-import { buildPlan, createSession, forecast, LEARN_AHEAD_MS, studied, type Core } from './session';
+import { buildPlan, createSession, forecast, LEARN_AHEAD_MS, studied, type AnswerResult, type Core } from './session';
+import { funStats, matchRound as buildMatchRound, topicsOf } from './cards';
 import {
+  answerXp,
   capForPeek,
   CARD_TYPES,
+  exerciseFor,
+  nextCombo,
   TALK_ID,
   formatInterval,
   outcomeGrade,
@@ -23,8 +27,10 @@ import {
   type Card,
   type CardId,
   type CharInfo,
+  type Deck,
   type Engine,
-  type GradeResult,
+  type FunStats,
+  type MatchRound,
   type LevelIndex,
   type LevelProgress,
   type Manifest,
@@ -150,7 +156,7 @@ class EngineImpl implements Engine {
       random: () => this.opts.random(),
       settings: () => this.settingsVal,
       status: () => this.statusCache?.data ?? null,
-      answer: (card, outcome, ms) => this.answerCard(card, outcome, ms),
+      answer: (card, outcome, ms, ctx) => this.answerCard(card, outcome, ms, ctx),
       sessionFinished: (s) => this.onSessionFinished(s),
     };
   }
@@ -268,10 +274,26 @@ class EngineImpl implements Engine {
     return buildPlan(this.core);
   }
 
-  async session(mode: SessionMode): Promise<Session> {
+  async session(mode: SessionMode, opts?: { deck?: Deck; size?: number }): Promise<Session> {
     await this.init();
     if (mode === 'speaking' || mode === 'mixed') await this.ensureStatus();
-    return createSession(this.core, mode);
+    return createSession(this.core, mode, opts);
+  }
+
+  /** ⑧ Match pairs from words answered in the last ~30 minutes (fallback: recent learning words). */
+  matchRound(n = 5): MatchRound | null {
+    if (!this.pack) return null;
+    return buildMatchRound(this.core, n);
+  }
+
+  /** XP, streak and today's best combo (§10), from the replayed log. */
+  fun(): FunStats {
+    return funStats(this.core);
+  }
+
+  /** Topics that have words, in list order (the "By topic" deck). */
+  topics(): { topic: string; words: number }[] {
+    return this.pack ? topicsOf(this.pack) : [];
   }
 
   /* ───────────── support ───────────── */
@@ -408,7 +430,12 @@ class EngineImpl implements Engine {
     if (this.opts.autoSync && this.pendingCount >= AUTO_SYNC_AFTER_EVENTS) void this.autoSync();
   }
 
-  private async answerCard(card: Card, outcome: Outcome, measuredMs: number | undefined): Promise<GradeResult> {
+  private async answerCard(
+    card: Card,
+    outcome: Outcome,
+    measuredMs: number | undefined,
+    ctx?: { combo: number },
+  ): Promise<AnswerResult> {
     const now = this.opts.now();
     const wordId = card.word.id;
     const peeked = !!this.srs.wordsRec.get(wordId)?.peekedSinceReview;
@@ -423,14 +450,23 @@ class EngineImpl implements Engine {
       cardId: card.cardId as CardId,
       kind: card.kind === 'verify' ? 'verify' : 'review',
       grade,
-      ex: card.kind,
+      ex: exerciseFor(card.kind),
     };
     if (ms !== undefined && Number.isFinite(ms)) e.ms = Math.max(0, Math.round(ms));
     if (peeked) e.peeked = true;
     const data = outcomeData(outcome);
     // "I know it" after a peek is graded Hard, so it counts as a normal (learned) intro.
     if (data && card.kind === 'intro' && capped) data.known = false;
-    if (data) e.data = data;
+    const intro = card.kind === 'intro';
+    const prevCombo = ctx && Number.isFinite(ctx.combo) ? Math.max(0, Math.floor(ctx.combo)) : 0;
+    const combo = nextCombo(prevCombo, intro, grade);
+    const extra: Record<string, unknown> = { ...(data ?? {}) };
+    // The Cards kinds log as the nearest exercise; their own kind goes in data.k.
+    if (e.ex !== card.kind) extra.k = card.kind;
+    // The in-session combo after this answer, so XP replays the same on every device (§10).
+    if (ctx && !intro) extra.combo = combo;
+    if (Object.keys(extra).length) e.data = extra;
+    const xp = answerXp({ intro, known: !!extra.known, rusty: !!extra.rusty, grade, combo: ctx && !intro ? combo : 0 });
     await this.append(e);
 
     const type = card.cardId.slice(card.cardId.lastIndexOf(':') + 1);
@@ -445,6 +481,8 @@ class EngineImpl implements Engine {
       interval: formatInterval(due - now),
       faded: before !== 'none' && after === 'none',
       again: learning && due - now <= LEARN_AHEAD_MS,
+      xp,
+      combo,
     };
   }
 
@@ -775,6 +813,10 @@ function outcomeData(o: Outcome): Record<string, unknown> | undefined {
       if (o.slow) d.slow = true;
       return d;
     }
+    case 'tone':
+      return { picked: o.picked.slice(0, 12) };
+    case 'build':
+      return { correct: o.correct, mistakes: o.mistakes };
     case 'flip':
       return undefined;
   }

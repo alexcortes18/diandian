@@ -184,7 +184,8 @@ describe('unlocks and burying', () => {
     expect(isUnlocked(cr, w(5), 'cloze')).toBe(false); // no sentence
     expect(isUnlocked(cr, w(5), 'speak')).toBe(true);
     expect(isUnlocked(cr, w(4), 'recog')).toBe(true);
-    expect(isUnlocked(cr, w(3), 'recall')).toBe(false);
+    expect(isUnlocked(cr, w(2), 'recall')).toBe(false); // recall (Cards §10) at recog S ≥ 4 d
+    expect(isUnlocked(cr, w(3), 'recall')).toBe(true);
     expect(isUnlocked(cr, w(3), 'write')).toBe(false);
   });
 

@@ -1,5 +1,15 @@
 // Today plan, unlocks, new-word frontier, sessions and exercise building (CONTRACTS §3).
 import { State } from 'ts-fsrs';
+import {
+  buildCardsCard,
+  cardsDueCount,
+  cardsUnlocked,
+  CARDS_SIZE,
+  deckPlan,
+  distractorPool,
+  ladderKinds,
+  type CardKind,
+} from './cards';
 import type { ContentPack } from './content';
 import { dayStartAfter, dayStartOf, nextDayStart, studyDay, weekDays } from './day';
 import { formatInterval, previewCard, retrievability, type CardRec, type SrsState } from './srs';
@@ -7,6 +17,7 @@ import type {
   Card,
   CardId,
   CardType,
+  Deck,
   GradeResult,
   Outcome,
   PlanStep,
@@ -44,10 +55,14 @@ export interface Core {
   random(): number;
   settings(): Settings;
   status(): StatusResponse | null;
-  /** Grades, logs and applies one answer. */
-  answer(card: Card, outcome: Outcome, measuredMs: number | undefined): Promise<GradeResult>;
+  /** Grades, logs and applies one answer. `ctx.combo`: the session's combo before this answer (logged as
+   *  `data.combo` after it, so XP replays the same on every device). */
+  answer(card: Card, outcome: Outcome, measuredMs: number | undefined, ctx?: { combo: number }): Promise<AnswerResult>;
   sessionFinished(summary: SessionSummary): void;
 }
+
+/** GradeResult plus the fun numbers of this answer (§10). */
+export type AnswerResult = GradeResult & { xp: number; combo: number };
 
 /* ───────────── unlocks, burying, due ───────────── */
 
@@ -69,8 +84,11 @@ export function isUnlocked(core: Pick<Core, 'srs' | 'pack'>, word: Word, type: C
       return s >= UNLOCK_CLOZE_S && clozeSentences(core.pack, word).length > 0;
     case 'speak':
       return s >= UNLOCK_SPEAK_S;
+    case 'tone':
+    case 'recall':
+      return cardsUnlocked(s, word, type) ?? false;
     default:
-      return false; // recall, write: not in Wave 1
+      return false; // write: not yet
   }
 }
 
@@ -83,11 +101,11 @@ export function isBuried(srs: SrsState, wordId: string, type: CardType, now: num
   return false;
 }
 
-function isActive(c: CardRec): boolean {
+export function isActive(c: CardRec): boolean {
   return !c.suspended && c.fsrs.state !== State.New;
 }
 
-function isLearning(c: CardRec): boolean {
+export function isLearning(c: CardRec): boolean {
   return c.fsrs.state === State.Learning || c.fsrs.state === State.Relearning;
 }
 
@@ -108,7 +126,7 @@ export function dueCards(core: Pick<Core, 'srs' | 'pack'>, now: number, types: r
 }
 
 /** Due-today count used by the plan (all of today, not just the learn-ahead window). */
-function dueTodayCount(core: Pick<Core, 'srs' | 'pack'>, now: number, types: readonly CardType[]): number {
+export function dueTodayCount(core: Pick<Core, 'srs' | 'pack'>, now: number, types: readonly CardType[]): number {
   const end = nextDayStart(now);
   let n = 0;
   for (const c of core.srs.cards.values()) {
@@ -253,7 +271,8 @@ export function buildPlan(core: Core): TodayPlan {
   const stat = core.srs.days.get(day);
   const scale = settings.dailyMinutes > 0 ? settings.dailyMinutes / 60 : 1;
 
-  const dueNow = dueTodayCount(core, now, REVIEW_TYPES);
+  // Review opens the Cards session: due cards of every Cards type + today's newly unlocked cards (§10).
+  const dueNow = cardsDueCount(core, now);
   const reviewsDone = stat?.reviews ?? 0;
   const reviewTotal = reviewsDone + Math.min(dueNow, Math.max(0, REVIEW_CAP - reviewsDone));
 
@@ -345,7 +364,7 @@ export function buildPlan(core: Core): TodayPlan {
 
 /* ───────────── exercise building ───────────── */
 
-function spellings(w: Word): string[] {
+export function spellings(w: Word): string[] {
   return [w.hanzi, ...(w.forms ?? [])];
 }
 
@@ -360,11 +379,11 @@ export function clozeSentences(pack: ContentPack, w: Word): { s: Sentence; blank
   return out;
 }
 
-function meaningSet(w: Word): Set<string> {
+export function meaningSet(w: Word): Set<string> {
   return new Set((w.meanings ?? []).map((m) => m.trim().toLowerCase()));
 }
 
-function overlaps(a: Set<string>, b: Set<string>): boolean {
+export function overlaps(a: Set<string>, b: Set<string>): boolean {
   for (const x of a) if (b.has(x)) return true;
   return false;
 }
@@ -374,13 +393,13 @@ export function meaningText(w: Word): string {
   return (w.meanings ?? []).slice(0, 2).join(', ');
 }
 
-function posFamily(pos: string): string {
+export function posFamily(pos: string): string {
   const p = (pos ?? '').split('/')[0];
   if (p.startsWith('V')) return 'V';
   return p;
 }
 
-function shuffle<T>(arr: T[], rnd: () => number): T[] {
+export function shuffle<T>(arr: T[], rnd: () => number): T[] {
   const a = arr.slice();
   for (let i = a.length - 1; i > 0; i--) {
     const j = Math.floor(rnd() * (i + 1));
@@ -398,7 +417,7 @@ export function pickDistractors(
   target: Word,
   n: number,
   exclude: Set<string> = new Set(),
-  opts: { avoidSameTopic?: boolean } = {},
+  opts: { avoidSameTopic?: boolean; /** Candidate words (default: the whole list). */ pool?: readonly Word[] } = {},
 ): Word[] {
   const tMeanings = meaningSet(target);
   const tFam = posFamily(target.pos);
@@ -429,7 +448,7 @@ export function pickDistractors(
   const pickedText = new Set<string>([meaningText(target).toLowerCase()]);
   for (const wide of [false, true]) {
     if (picked.length >= n) break;
-    const cands = core.pack.wordList
+    const cands = (opts.pool ?? core.pack.wordList)
       .filter((w) => eligible(w, wide) && !picked.includes(w))
       .map((w) => ({ w, s: score(w) }))
       .sort((a, b) => b.s - a.s);
@@ -452,7 +471,7 @@ function pickSentence<T>(list: T[], rec: CardRec | undefined): T | undefined {
   return list[(rec?.fsrs.reps ?? 0) % list.length];
 }
 
-function buildIntro(core: Core, w: Word): Card {
+export function buildIntro(core: Core, w: Word): Card {
   return { kind: 'intro', cardId: `${w.id}:recog`, word: w, sentence: core.pack.sentencesOf(w)[0] };
 }
 
@@ -463,7 +482,7 @@ export function intervalsFor(core: Core, rec: CardRec | undefined, now: number):
   return { 1: fmt(1), 2: fmt(2), 3: fmt(3), 4: fmt(4) };
 }
 
-function buildFlip(core: Core, w: Word, rec: CardRec | undefined, now: number): Card {
+export function buildFlip(core: Core, w: Word, rec: CardRec | undefined, now: number): Card {
   return {
     kind: 'flip',
     cardId: `${w.id}:recog`,
@@ -483,7 +502,8 @@ export function buildCloze(core: Core, w: Word, rec: CardRec | undefined): Card 
     if (t.w) exclude.add(t.w);
     exclude.add(t.t);
   }
-  const distractors = pickDistractors(core, w, 3, exclude, { avoidSameTopic: true });
+  let distractors = pickDistractors(core, w, 3, exclude, { avoidSameTopic: true, pool: distractorPool(core, w) });
+  if (distractors.length < 3) distractors = pickDistractors(core, w, 3, exclude, { avoidSameTopic: true });
   if (distractors.length < 3) return null;
   return {
     kind: 'cloze',
@@ -534,7 +554,8 @@ export function buildListen(core: Core, w: Word, rec: CardRec | undefined): Card
     }
   }
   if (!meaningText(w)) return null;
-  const d = pickDistractors(core, w, 3).map(meaningText);
+  let d = pickDistractors(core, w, 3, undefined, { pool: distractorPool(core, w) }).map(meaningText);
+  if (d.length < 3) d = pickDistractors(core, w, 3).map(meaningText);
   if (d.length < 3) return null;
   const opts = shuffle([meaningText(w), ...d], core.random);
   return {
@@ -585,6 +606,20 @@ interface QItem {
   type: CardType;
 }
 
+export interface SessionOptions {
+  /** Words practised although buried (speaking: today's learning words). */
+  ignoreBurying?: Set<string>;
+  /** Cards session (§10): ladder kinds, variety, lazy intros from `fresh`. */
+  cards?: {
+    fresh: (n: number, skip: Set<string>) => Word[];
+    freshMax: number;
+    introEvery: number;
+  };
+}
+
+/** How many queue items the Cards session looks ahead to avoid the same kind twice in a row. */
+const VARIETY_LOOKAHEAD = 6;
+
 let sessionCounter = 0;
 
 export class SessionImpl implements Session {
@@ -604,28 +639,45 @@ export class SessionImpl implements Session {
     faded: [] as string[],
     ms: 0,
     again: [] as string[],
+    xp: 0,
+    combo: 0,
+    bestCombo: 0,
   };
   /** Words practised in speaking mode although buried (today's learning words). */
   private readonly ignoreBurying: Set<string>;
+  private readonly cards: SessionOptions['cards'] | null;
+  /** Kind of the last served card (Cards variety). */
+  private lastKind: CardKind | null = null;
+  /** Cards served since the last intro (Cards intro pacing). */
+  private sinceIntro = 0;
 
-  constructor(core: Core, mode: SessionMode, queue: QItem[], ignoreBurying: Set<string> = new Set()) {
+  constructor(core: Core, mode: SessionMode, queue: QItem[], opts: SessionOptions | Set<string> = {}) {
+    const o: SessionOptions = opts instanceof Set ? { ignoreBurying: opts } : opts;
     this.core = core;
     this.mode = mode;
     this.queue = queue;
-    this.ignoreBurying = ignoreBurying;
+    this.ignoreBurying = o.ignoreBurying ?? new Set();
+    this.cards = o.cards ?? null;
     this.id = `${core.now().toString(36)}-${(++sessionCounter).toString(36)}`;
   }
 
   private newLeftCache: { key: string; value: number } | null = null;
+  private budgetCache: { key: string; value: NewWordBudget } | null = null;
 
   /** Intros still allowed in this session (cached until the log, the day or the intro set changes). */
   private newLeft(): number {
-    if (this.mode !== 'new') return 0;
+    if (this.mode !== 'new' && !this.cards) return 0;
     const now = this.core.now();
     const key = `${this.core.srs.size}|${studyDay(now)}|${this.introduced.size}|${this.core.settings().newPerDay}`;
     if (this.newLeftCache?.key === key) return this.newLeftCache.value;
-    const b = newWordBudget(this.core, now);
-    const value = Math.min(b.left, frontier(this.core, b.left, this.introduced).length);
+    const bKey = `${this.core.srs.size}|${studyDay(now)}|${this.core.settings().newPerDay}`;
+    if (this.budgetCache?.key !== bKey) this.budgetCache = { key: bKey, value: newWordBudget(this.core, now) };
+    const b = this.budgetCache.value;
+    let value: number;
+    if (this.cards) {
+      const n = Math.max(0, Math.min(b.left, this.cards.freshMax - this.introduced.size));
+      value = Math.min(n, this.cards.fresh(n, this.introduced).length);
+    } else value = Math.min(b.left, frontier(this.core, b.left, this.introduced).length);
     this.newLeftCache = { key, value };
     return value;
   }
@@ -651,8 +703,12 @@ export class SessionImpl implements Session {
     const now = this.core.now();
     const serve = (card: Card, fromLearning: boolean): Card => {
       this.served = { card, at: now, fromLearning };
+      if (card.kind === 'intro') this.sinceIntro = 0;
+      else this.sinceIntro++;
+      this.lastKind = card.kind;
       return card;
     };
+    if (this.cards) return this.nextCards(now, serve);
 
     // 1. learning steps that are due now
     this.learning.sort((a, b) => a.due - b.due);
@@ -687,6 +743,94 @@ export class SessionImpl implements Session {
     return null;
   }
 
+  /** Cards session: learning steps due now, then the queue, with intros paced in; never the same kind twice in a
+   *  row when another card could go next. */
+  private nextCards(now: number, serve: (card: Card, fromLearning: boolean) => Card): Card | null {
+    const cards = this.cards!;
+    const avoid = this.lastKind;
+    const intro = (): Card | null => {
+      if (this.newLeft() <= 0) return null;
+      const w = cards.fresh(1, this.introduced)[0];
+      if (!w) return null;
+      this.introduced.add(w.id);
+      return serve(buildIntro(this.core, w), false);
+    };
+    const kindsOf = (item: QItem): CardKind[] => {
+      const w = this.core.pack.word(item.wordId);
+      return w ? ladderKinds(this.core, w, item.type, true).map((k) => k.kind) : [];
+    };
+
+    // candidates: learning steps due now (first), then the next few usable queue items
+    this.learning.sort((a, b) => a.due - b.due);
+    type Cand = { item: QItem; from: 'learning' | 'queue' };
+    const cands: Cand[] = [];
+    for (const l of this.learning) {
+      if (l.due > now) break;
+      cands.push({ item: l, from: 'learning' });
+    }
+    for (let i = 0; i < this.queue.length && cands.filter((c) => c.from === 'queue').length < VARIETY_LOOKAHEAD; ) {
+      const item = this.queue[i];
+      if (!this.usable(item, now)) {
+        this.queue.splice(i, 1);
+        continue;
+      }
+      cands.push({ item, from: 'queue' });
+      i++;
+    }
+
+    // pace intros: one after every `introEvery` cards (or when nothing else is left)
+    if (cands.length === 0 || (cards.introEvery > 0 && this.sinceIntro >= cards.introEvery && avoid !== 'intro')) {
+      const c = intro();
+      if (c) return c;
+    }
+
+    const remove = (c: Cand) => {
+      const list: QItem[] = c.from === 'learning' ? this.learning : this.queue;
+      const i = list.indexOf(c.item as never);
+      if (i >= 0) list.splice(i, 1);
+    };
+    const tryBuild = (c: Cand, avoidKind: CardKind | null): Card | null => {
+      const card = buildCardsCard(this.core, c.item.wordId, c.item.type, c.from === 'queue', avoidKind);
+      remove(c);
+      return card ? serve(card, c.from === 'learning') : null;
+    };
+    // 1. a candidate that can be shown as a different kind than the last card
+    for (const c of cands) {
+      const kinds = kindsOf(c.item);
+      if (!kinds.length) {
+        remove(c);
+        continue;
+      }
+      if (avoid && kinds.every((k) => k === avoid)) continue;
+      const card = tryBuild(c, avoid);
+      if (card) return card;
+    }
+    // 2. no choice: the first candidate that builds
+    for (const c of cands) {
+      if (!(c.from === 'learning' ? this.learning : this.queue).includes(c.item as never)) continue;
+      const card = tryBuild(c, avoid);
+      if (card) return card;
+    }
+    // 3. intros, then learning steps within the learn-ahead window
+    const c = intro();
+    if (c) return c;
+    while (this.learning.length) {
+      const l = this.learning[0];
+      if (l.due > now + LEARN_AHEAD_MS) break;
+      this.learning.shift();
+      const card = buildCardsCard(this.core, l.wordId, l.type, false, avoid);
+      if (card) return serve(card, true);
+    }
+    // queue items left behind by the lookahead
+    while (this.queue.length) {
+      const item = this.queue.shift()!;
+      if (!this.usable(item, now)) continue;
+      const card = buildCardsCard(this.core, item.wordId, item.type, true, avoid);
+      if (card) return serve(card, false);
+    }
+    return null;
+  }
+
   /** Last answered card object and its (pending) result: a second answer() for the same card returns it. */
   private lastAnswer: { card: Card; result: Promise<GradeResult> } | null = null;
 
@@ -702,8 +846,11 @@ export class SessionImpl implements Session {
     const served = this.served && this.served.card.cardId === card.cardId ? this.served : null;
     const measured = served ? Math.min(Math.max(0, now - served.at), 60_000) : undefined;
     if (served) this.served = null;
-    const result = await this.core.answer(card, outcome, measured);
+    const result = await this.core.answer(card, outcome, measured, { combo: this.stats.combo });
     const wordId = card.word.id;
+    this.stats.xp += result.xp;
+    this.stats.combo = result.combo;
+    if (result.combo > this.stats.bestCombo) this.stats.bestCombo = result.combo;
     if (card.kind === 'intro') {
       this.introduced.add(wordId);
       this.stats.newWords++;
@@ -737,6 +884,8 @@ export class SessionImpl implements Session {
       faded: this.stats.faded.slice(),
       minutes: Math.round(this.stats.ms / 60_000),
       hardest: this.stats.again.slice(0, 5),
+      xp: this.stats.xp,
+      bestCombo: this.stats.bestCombo,
     };
     if (!this.finished) {
       this.finished = true;
@@ -747,7 +896,7 @@ export class SessionImpl implements Session {
 }
 
 /** Builds a session for a mode. */
-export function createSession(core: Core, mode: SessionMode): SessionImpl {
+export function createSession(core: Core, mode: SessionMode, opts: { deck?: Deck; size?: number } = {}): SessionImpl {
   const now = core.now();
   const status = core.status();
   const speech = !!status?.configured.speech;
@@ -792,6 +941,13 @@ export function createSession(core: Core, mode: SessionMode): SessionImpl {
       for (const w of today) if (q.length < SPEAK_CAP) q.push({ wordId: w, type: 'speak' });
       return new SessionImpl(core, mode, q.slice(0, SPEAK_CAP), new Set(today));
     }
+    case 'cards': {
+      const size = opts.size !== undefined && Number.isFinite(opts.size) && opts.size > 0 ? Math.floor(opts.size) : CARDS_SIZE;
+      const plan = deckPlan(core, opts.deck ?? { kind: 'today' }, size);
+      return new SessionImpl(core, mode, plan.queue, {
+        cards: { fresh: plan.fresh, freshMax: plan.freshMax, introEvery: plan.introEvery },
+      });
+    }
     case 'verify': {
       const list = [...core.srs.cards.values()]
         .filter((c) => c.seeded && !c.verified && !c.suspended && c.fsrs.state !== State.New)
@@ -800,6 +956,7 @@ export function createSession(core: Core, mode: SessionMode): SessionImpl {
       return new SessionImpl(core, mode, items(list));
     }
   }
+  throw new Error(`unknown session mode: ${String(mode)}`);
 }
 
 /** Unlocked words that don't have a card of `type` yet, in frontier order. */

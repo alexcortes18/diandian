@@ -10,13 +10,13 @@ import {
   type Grade as FsrsGrade,
 } from 'ts-fsrs';
 import { DAY_MS, DayCache } from './day';
-import type { AnswerEvent, Card, CardId, CardType, Exercise, Grade, Outcome, PlacementResult, SeedData } from './types';
+import type { AnswerEvent, Card, CardId, CardType, Exercise, Grade, Outcome, PlacementResult, SeedData, Tone } from './types';
 
 export const RETENTION = 0.9;
 export const scheduler = fsrs({ request_retention: RETENTION, enable_short_term: true, enable_fuzz: false });
 const W = scheduler.parameters.w;
 
-export const CARD_TYPES: readonly CardType[] = ['recog', 'listen', 'cloze', 'speak', 'recall', 'write'];
+export const CARD_TYPES: readonly CardType[] = ['recog', 'listen', 'cloze', 'speak', 'recall', 'write', 'tone'];
 const KINDS = new Set(['review', 'peek', 'seed', 'verify', 'suspend', 'unsuspend', 'reset', 'talk', 'placement', 'mark']);
 
 /** Seconds per item used when an answer has no measured time (CONTRACTS §3 estimates). */
@@ -27,7 +27,43 @@ export const EST_MS: Record<string, number> = {
   cloze: 12_000,
   listen: 12_000,
   speak: 20_000,
+  // Cards (§10), looked up by `data.k` (the card kind) before `ex`
+  meaning: 8_000,
+  reverse: 10_000,
+  listenpick: 10_000,
+  tone: 10_000,
+  build: 15_000,
 };
+
+/* ───────────── XP and combo (CONTRACTS §10) ───────────── */
+
+export const XP_RIGHT = 10;
+export const XP_COMBO_BONUS = 5;
+export const COMBO_BONUS_AT = 5;
+export const XP_NEW_WORD = 15;
+export const XP_WRONG = 2;
+
+/**
+ * XP of one answer. Intros: "Learn it" / "Rusty" = a new word learned (15), "I know it" = a right answer (10).
+ * Other answers: right (grade ≥ 3) = 10, +5 when the in-session combo (including this answer) is ≥ 5; wrong = 2.
+ */
+export function answerXp(a: { intro: boolean; known?: boolean; rusty?: boolean; grade: Grade; combo?: number }): number {
+  if (a.intro) return a.known && !a.rusty ? XP_RIGHT : XP_NEW_WORD;
+  if (a.grade >= 3) return XP_RIGHT + ((a.combo ?? 0) >= COMBO_BONUS_AT ? XP_COMBO_BONUS : 0);
+  return XP_WRONG;
+}
+
+/** Combo after an answer: intros leave it as is, right (grade ≥ 3) adds one, anything else resets it. */
+export function nextCombo(prev: number, intro: boolean, grade: Grade): number {
+  if (intro) return prev;
+  return grade >= 3 ? prev + 1 : 0;
+}
+
+/** XP of a logged review/verify event (replay; every device gets the same number). */
+export function eventXp(e: AnswerEvent, grade: Grade): number {
+  const combo = typeof e.data?.combo === 'number' ? e.data.combo : 0;
+  return answerXp({ intro: e.ex === 'intro', known: !!e.data?.known, rusty: !!e.data?.rusty, grade, combo });
+}
 export const MAX_ANSWER_MS = 60_000;
 
 export interface CardRec {
@@ -72,6 +108,10 @@ export interface DayStat {
   speak: number;
   /** Finished Talk chats. */
   talks: number;
+  /** XP earned this day (§10). */
+  xp: number;
+  /** Best in-session combo logged this day (`data.combo`). */
+  bestCombo: number;
 }
 
 export function cmpEvents(a: AnswerEvent, b: AnswerEvent): number {
@@ -126,6 +166,8 @@ export class SrsState {
   lastPlacement: PlacementResult | null = null;
   /** Every finished level test, in log order (oldest first). */
   placements: PlacementResult[] = [];
+  /** XP from every answer in the log (§10). */
+  xpTotal = 0;
 
   get size(): number {
     return this.events.length;
@@ -188,6 +230,7 @@ export class SrsState {
     this.days.clear();
     this.lastPlacement = null;
     this.placements = [];
+    this.xpTotal = 0;
     for (const e of this.events) this.apply(e);
   }
 
@@ -207,7 +250,7 @@ export class SrsState {
   dayStat(day: string): DayStat {
     let s = this.days.get(day);
     if (!s) {
-      s = { answers: 0, ms: 0, intros: 0, introsKnown: 0, reviews: 0, speak: 0, talks: 0 };
+      s = { answers: 0, ms: 0, intros: 0, introsKnown: 0, reviews: 0, speak: 0, talks: 0, xp: 0, bestCombo: 0 };
       this.days.set(day, s);
     }
     return s;
@@ -283,7 +326,12 @@ export class SrsState {
         if (w.mark === 'unknown' && grade >= 3 && !(e.ex === 'intro' && !e.data?.known)) w.mark = 'known';
         const s = this.dayStat(this.dayCache.get(e.ts));
         s.answers++;
-        s.ms += Math.min(e.ms ?? EST_MS[e.ex ?? 'flip'] ?? 8_000, MAX_ANSWER_MS);
+        const k = typeof e.data?.k === 'string' ? e.data.k : undefined;
+        s.ms += Math.min(e.ms ?? (k ? EST_MS[k] : undefined) ?? EST_MS[e.ex ?? 'flip'] ?? 8_000, MAX_ANSWER_MS);
+        const xp = eventXp(e, grade);
+        s.xp += xp;
+        this.xpTotal += xp;
+        if (typeof e.data?.combo === 'number' && e.data.combo > s.bestCombo) s.bestCombo = e.data.combo;
         if (e.ex === 'intro') {
           if (e.data?.known) s.introsKnown++;
           else s.intros++;
@@ -401,12 +449,29 @@ export function previewCard(c: FsrsCard | undefined, now: number): Record<Grade,
 
 /* ───────────── outcome → grade (CONTRACTS §3) ───────────── */
 
-export function outcomeGrade(card: Pick<Card, 'kind'>, o: Outcome): Grade {
+/** Kinds graded by the §10 choice row: right but slow (> 10 s) or ≥ 2 replays = Hard, never Easy. */
+const CARD_CHOICE = new Set<Card['kind']>(['meaning', 'reverse', 'listenpick']);
+export const CHOICE_SLOW_MS = 10_000;
+
+/** Number of wrong syllables in a tone-game answer (non-Han syllables are not graded; missing picks are wrong). */
+export function toneMistakes(expected: readonly Tone[], picked: readonly Tone[]): { wrong: number; graded: number } {
+  let wrong = 0;
+  let graded = 0;
+  expected.forEach((t, i) => {
+    if (t === 0) return;
+    graded++;
+    if (picked[i] !== t) wrong++;
+  });
+  return { wrong, graded };
+}
+
+export function outcomeGrade(card: { kind: Card['kind']; word?: { tones: Tone[] } }, o: Outcome): Grade {
   switch (o.kind) {
     case 'intro':
       // "I know it" → Easy · "Rusty" (I know it but need to review it) → Hard: learning steps · "Learn it" → Good
       return o.known ? (o.rusty ? 2 : 4) : 3;
     case 'flip':
+      // ① flip: Forgot = Again, Got it = Good, held / ↑ "too easy" = Easy (screens send the grade)
       return clampGrade(o.grade);
     case 'verify':
       return o.known ? 3 : 1;
@@ -417,6 +482,11 @@ export function outcomeGrade(card: Pick<Card, 'kind'>, o: Outcome): Grade {
       return o.tones >= 1 ? 4 : 3;
     case 'choice': {
       if (!o.correct) return 1;
+      if (CARD_CHOICE.has(card.kind)) {
+        // ③④⑤ (§10): right but > 10 s or ≥ 2 replays → Hard; never Easy
+        if (o.ms > CHOICE_SLOW_MS || (o.replays ?? 0) >= 2 || o.slow || o.hint) return 2;
+        return 3;
+      }
       if (card.kind === 'listen') {
         if ((o.replays ?? 0) >= 2 || o.slow || o.hint) return 2;
         if ((o.replays ?? 0) === 0 && o.ms < 3_000) return 4;
@@ -426,6 +496,18 @@ export function outcomeGrade(card: Pick<Card, 'kind'>, o: Outcome): Grade {
       if (o.hint || o.slow || o.ms > 15_000) return 2;
       return 3;
     }
+    case 'tone': {
+      // ⑥: all right = Good; one wrong of ≥ 2 syllables = Hard; otherwise Again; never Easy
+      const { wrong, graded } = toneMistakes(card.word?.tones ?? [], o.picked);
+      if (graded === 0) return 3;
+      if (wrong === 0) return 3;
+      if (wrong === 1 && graded >= 2) return 2;
+      return 1;
+    }
+    case 'build':
+      // ⑦: no mistakes = Good; 1 wrong tap = Hard; ≥ 2 wrong taps or gave up = Again; never Easy
+      if (!o.correct || o.mistakes >= 2) return 1;
+      return o.mistakes === 1 ? 2 : 3;
   }
 }
 
@@ -439,8 +521,23 @@ export function capForPeek(grade: Grade, peeked: boolean): { grade: Grade; cappe
   return { grade, capped: false };
 }
 
+/**
+ * The `ex` written to the log. The Cards kinds (§10) aren't in `Exercise` (the server only accepts those), so they
+ * log as the nearest exercise and keep their own kind in `data.k`.
+ */
 export function exerciseFor(kind: Card['kind']): Exercise {
-  return kind;
+  switch (kind) {
+    case 'meaning':
+      return 'flip';
+    case 'reverse':
+    case 'build':
+      return 'write';
+    case 'listenpick':
+    case 'tone':
+      return 'listen';
+    default:
+      return kind;
+  }
 }
 
 /** "1m", "10m", "5h", "3d", "2mo", "1.5y". */
