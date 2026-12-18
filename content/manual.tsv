@@ -1,0 +1,48 @@
+# 點點 manual fixes — kind<TAB>key<TAB>value<TAB>note. See load_manual() in build.py for the kinds.
+reading	供給|gōnjĭ	gōngjǐ	TOCFL typo (missing g); MOE 供給 ㄍㄨㄥ ㄐㄧˇ
+reading	差不多|chabùduō	chàbùduō	TOCFL drops the tone of 差; MOE ㄔㄚˋ, CEDICT cha4
+reading	差|cha	chà	TOCFL Level 2 row has no tone (Vs-pred 'lacking, poor'); MOE ㄔㄚˋ
+reading	情況|qǐngjià	qíngkuàng	TOCFL row carries the pinyin of 請假; MOE ㄑㄧㄥˊ ㄎㄨㄤˋ
+reading	國立|guòjié	guólì | Vs-attr	TOCFL Level 4 rows 國立/過節 have pinyin and POS swapped
+reading	過節|guólì	guòjié | V-sep	TOCFL Level 4 rows 國立/過節 have pinyin and POS swapped
+reading	撮合|cuòhé	cuōhé	MOE ㄘㄨㄛ ㄏㄜˊ and CEDICT cuo1 agree; TOCFL tone looks like a typo
+reading	逮捕|dǎibǔ	dàibǔ	MOE ㄉㄞˋ ㄅㄨˇ and CEDICT dai4 agree; dǎi is the colloquial 逮 'to catch', not 逮捕
+reading	教誨|jiàohuǐ	jiàohuì	MOE ㄏㄨㄟˋ and CEDICT hui4 agree; TOCFL tone looks like a typo
+reading	使勁|shǐjìng	shǐjìn	TOCFL typo (勁 jìn); MOE ㄐㄧㄣˋ
+meaning	得|de5	(links a verb to its result or degree: 跑得很快 'runs fast')	homograph; CCCC/CEDICT glosses are too long or belong to dé
+meaning	著|zhe5	(-ing: ongoing action or state)	CCCC gloss too long
+meaning	空|kong4	free time; spare; vacant	homograph; CEDICT kong4 lists 'to empty' first
+meaning	倒|dao4	on the contrary; actually; but	homograph (Adv); CCCC/CEDICT give the verb 'to pour'
+meaning	當|dang1	when; at (the time of); just at	homograph (Prep/Det)
+meaning	當|dang4	to regard as; to treat as; to take for	homograph (Vst)
+meaning	差|cha1	difference; discrepancy	homograph (N)
+meaning	重|chong2	again; once more; anew	homograph (Adv)
+meaning	教|jiao4	to make (sb do); to cause; to have (sb do)	homograph (Vst, causative 教)
+meaning	為|wei2	to act as; to serve as; to be	homograph (Vst)
+meaning	處|chu3	to get along with; to deal with; to be situated in	homograph (V/Vi)
+meaning	調|tiao2	to adjust; to mix; to tune	homograph
+meaning	匹|pi1	classifier for horses	homograph; Taiwan reading pī
+meaning	匹|pi3	classifier for bolts of cloth; to match	homograph
+meaning	中|zhong1	middle; center; in; during	homograph
+meaning	喂|wei2	hello (on the phone)	CCCC gloss too long
+meaning	哪|na5	(particle: softens a sentence, like 啊 after -n)	homograph (Ptc)
+meaning	哪|na3	which	homograph
+meaning	台|tai2	platform; stage; classifier for machines (TV, computer, car)	CEDICT 台 entries are variants/abbreviations only
+meaning	還要|hai2yao4	still want; even more; also need	compositional (還 + 要); not in CC-CEDICT
+meaning	好了|hao3le5	that's it; OK, done; all right then	compositional; not in CC-CEDICT
+meaning	慢用|man4yong4	enjoy your meal (said to guests)	set phrase; not in CC-CEDICT
+meaning	說起來|shuo1qi3lai2	speaking of; come to think of it	compositional; not in CC-CEDICT
+meaning	走走|zou3zou3	to take a walk; to stroll	reduplicated verb; not in CC-CEDICT
+meaning	甭|beng2	needn't; don't (= 不用)	CEDICT gloss is a cross-reference
+meaning	之所以|zhi1suo3yi3	the reason why (… is because …)	not in CC-CEDICT
+meaning	補習|bu3xi2	to take extra lessons; cram-school tutoring	CEDICT gloss too long
+meaning	鈕扣|niu3kou4	button	CEDICT lists 鈕扣 only as a variant
+meaning	如同|ru2tong2	like; as if; the same as	CEDICT entry not matched
+meaning	算帳|suan4zhang4	to settle accounts; to get even (with sb)	Taiwan spelling 帳
+meaning	咱們|zan2men5	we (including you); us	CEDICT gloss too long
+meaning	給予|gei3yu3	to give; to grant	TOCFL Taiwan reading gěiyǔ; CEDICT ji3 yu3
+meaning	暨|ji4	and; as well as (formal)	literary conjunction
+meaning	期貨|qi2huo4	futures (finance)	CEDICT gloss too long
+meaning	治標|zhi4biao1	to treat the symptoms (not the root cause)	CEDICT gloss too long
+meaning	專櫃|zhuan1gui4	brand counter (in a department store)	not in CC-CEDICT
+meaning	轉帳|zhuan3zhang4	to transfer money (between accounts)	Taiwan spelling 帳

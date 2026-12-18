@@ -9,3 +9,7 @@ __pycache__/
 .DS_Store
 web/test-results/
 web/playwright-report/
+.ruff_cache/
+# generated content pack (rebuild: cd content && uv run build.py)
+web/public/content/
+content/audio.tsv
