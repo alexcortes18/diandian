@@ -14,5 +14,5 @@ Design: `../App Design/` · Build plan: `../App Design/Build-Plan.md` · Contrac
 | Test | `npm test` · `npm run typecheck` |
 | Deploy | `npm run deploy` (one archive upload: the free plan allows only 5,000 file uploads a day) |
 
-Production: https://diandian-blush.vercel.app (the access code is entered once per device).
+Production: https://diandian-zh.vercel.app (also https://diandian-blush.vercel.app) (the access code is entered once per device).
 Secrets live only in Vercel environment variables (`npx vercel env ls`).
