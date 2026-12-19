@@ -137,3 +137,46 @@ describe('Cards follow-ups (orchestrator)', () => {
     expect(s.finish().bestCombo).toBe(combo);
   });
 });
+
+describe('decks() (§11)', () => {
+  it('counts words per level and topic, follows the plan for today, and tracks learning, red and due', async () => {
+    const { engine } = await makeEngine();
+    let d = engine.decks();
+    const plan = await engine.today();
+    expect(d.today.due).toBe(plan.due);
+    expect(d.today.fresh).toBe(plan.newLeft);
+    const levelWords = d.levels.reduce((n, l) => n + l.words, 0);
+    expect(d.today.words).toBe(levelWords);
+    expect(d.levels[0].words).toBeGreaterThan(0);
+    expect(d.levels[0].fresh).toBe(d.levels[0].words);
+    expect(d.levels[0].next.length).toBeGreaterThan(0);
+    for (const t of d.topics) expect(t.en).toBeTruthy();
+
+    // learn one new word → it moves from fresh to learning and comes back as due
+    const s = await engine.session('cards', { deck: { kind: 'level', level: 0 }, size: 3 });
+    const c = (await s.next())!;
+    expect(c.kind).toBe('intro');
+    await s.answer(c, { kind: 'intro', known: false, ms: 2000 });
+    d = engine.decks();
+    expect(d.levels[0].learning).toBe(1);
+    expect(d.levels[0].fresh).toBe(d.levels[0].words - 1);
+    expect(d.levels[0].due).toBeGreaterThanOrEqual(1);
+    expect(d.levels[0].next[0]).toBe(c.word.hanzi);
+
+    // Don't know mark → red deck
+    const other = engine.words(1)[0];
+    await engine.mark(other.id, false, 'test');
+    d = engine.decks();
+    expect(d.red.words).toBe(1);
+    expect(d.red.next).toContain(other.hanzi);
+  });
+
+  it('theme setting defaults to paper and rejects unknown values', async () => {
+    const { engine } = await makeEngine();
+    expect(engine.settings().theme).toBe('paper');
+    await engine.setSettings({ theme: 'night' });
+    expect(engine.settings().theme).toBe('night');
+    await engine.setSettings({ theme: 'neon' as never });
+    expect(engine.settings().theme).toBe('paper');
+  });
+});

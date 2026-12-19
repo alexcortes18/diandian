@@ -30,7 +30,7 @@ import {
 } from './session';
 import type { CardRec, SrsState } from './srs';
 import { splitCardId } from './srs';
-import type { Card, CardType, Deck, FunStats, MatchRound, Word } from './types';
+import type { Card, CardType, Deck, DeckOverview, DeckStats, FunStats, MatchRound, Word } from './types';
 
 /* ───────────── constants ───────────── */
 
@@ -747,6 +747,86 @@ export function topicsOf(pack: ContentPack): { topic: string; words: number }[] 
   const m = new Map<string, number>();
   for (const w of pack.wordList) if (w.topic && (w.meanings?.length ?? 0) > 0) m.set(w.topic, (m.get(w.topic) ?? 0) + 1);
   return [...m.entries()].map(([topic, words]) => ({ topic, words }));
+}
+
+/* ───────────── deck overview (§11) ───────────── */
+
+/** English names of the TOCFL 任務領域 topics (Novice 1 – Level 2). */
+export const TOPIC_EN: Record<string, string> = {
+  個人資料: 'About me',
+  教育: 'School',
+  旅行: 'Travel',
+  '房屋與家庭、環境': 'Home & family',
+  購物: 'Shopping',
+  其他: 'Everyday extras',
+  飲食: 'Food & drink',
+  '閒暇時間、娛樂': 'Free time',
+  與他人的關係: 'People',
+  健康及身體照護: 'Health & body',
+  工作: 'Work',
+  日常生活: 'Daily life',
+};
+
+const NEXT_N = 3;
+
+/** Anki-style counts for every deck in one pass over the word list (Home, Cards tab). */
+export function deckOverview(core: Pick<Core, 'srs' | 'pack' | 'now'>, today: { due: number; newLeft: number }): DeckOverview {
+  const now = core.now();
+  const { pack, srs } = core;
+  const mk = (): DeckStats => ({ words: 0, fresh: 0, learning: 0, known: 0, due: 0, next: [] });
+  const levels = Array.from({ length: 7 }, mk);
+  const topicList = topicsOf(pack);
+  const topics = new Map(topicList.map((t) => [t.topic, mk()]));
+  const all = mk();
+  const red = mk();
+  const redIds = new Set(markedUnknown(srs));
+  const decksOf = (w: Word): DeckStats[] => {
+    const out = [levels[w.level]];
+    if (w.topic) { const t = topics.get(w.topic); if (t) out.push(t); }
+    if (redIds.has(w.id)) out.push(red);
+    return out;
+  };
+  const push = (d: DeckStats, hanzi: string) => { if (d.next.length < NEXT_N && !d.next.includes(hanzi)) d.next.push(hanzi); };
+
+  // word states (by the recog card, like progress())
+  for (const w of pack.wordList) {
+    if (!meaningText(w)) continue;
+    const m = srs.byWord.get(w.id);
+    const r = m?.get('recog');
+    let st: 'fresh' | 'learning' | 'known' | null = null;
+    if (r && r.fsrs.state === State.Review) st = 'known';
+    else if (m && [...m.values()].some((c) => c.fsrs.state === State.Learning || c.fsrs.state === State.Relearning)) st = 'learning';
+    else if (!r || (r.fsrs.state === State.New && !r.suspended)) st = 'fresh';
+    for (const d of [all, ...decksOf(w)]) {
+      d.words++;
+      if (st) d[st]++;
+    }
+  }
+  // due cards, most urgent first
+  for (const c of orderForReview(dueCards(core, now, CARDS_TYPES), now)) {
+    const w = pack.word(c.wordId);
+    if (!w) continue;
+    for (const d of [all, ...decksOf(w)]) { d.due++; push(d, w.hanzi); }
+  }
+  // then the next new words, in frontier order (red: its marked words)
+  for (const id of pack.frontierOrder) {
+    if (!wordNotStarted(srs, id)) continue;
+    const w = pack.word(id);
+    if (!w || !meaningText(w)) continue;
+    for (const d of [all, ...decksOf(w)]) push(d, w.hanzi);
+  }
+  return {
+    today: { ...all, due: today.due, fresh: today.newLeft },
+    red,
+    levels,
+    topics: topicList.map((t) => ({ ...topics.get(t.topic)!, topic: t.topic, en: TOPIC_EN[t.topic] ?? t.topic })),
+  };
+}
+
+/** Empty overview (before the content pack loads). */
+export function emptyOverview(): DeckOverview {
+  const mk = (): DeckStats => ({ words: 0, fresh: 0, learning: 0, known: 0, due: 0, next: [] });
+  return { today: mk(), red: mk(), levels: Array.from({ length: 7 }, mk), topics: [] };
 }
 
 export { recogStability };

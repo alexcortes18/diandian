@@ -1,7 +1,7 @@
 // In-memory Engine on the 15-word fixture pack, so every screen works in `npm run dev` before the real
 // engine (src/engine, agent B) is wired in. Believable, not exact: a simplified scheduler stands in for FSRS.
 import type {
-  Card, CardId, CardType, CharInfo, Deck, Engine, FunStats, Grade, GradeResult, LevelIndex, Manifest, MatchRound, Outcome, PlacementResult,
+  Card, CardId, CardType, CharInfo, Deck, DeckOverview, Engine, FunStats, Grade, GradeResult, LevelIndex, Manifest, MatchRound, Outcome, PlacementResult,
   Progress, Sentence, Session, SessionMode, SessionSummary, Settings, Support, SyncResult, TodayPlan, Token, Tone, Word, WordState,
 } from '../engine/types';
 import { LEVEL_NAMES } from '../engine/types';
@@ -37,7 +37,7 @@ export interface MockOptions {
 
 const DEFAULT_SETTINGS: Settings = {
   readingMode: 'auto', script: 'pinyin', newPerDay: 20, dailyMinutes: 60, writing: false, aiEnabled: true,
-  audioRate: 1, accessCode: null, onboarded: false, name: 'Alex', wordColors: true,
+  audioRate: 1, accessCode: null, onboarded: false, name: 'Alex', wordColors: true, theme: 'paper',
 };
 const SETTINGS_KEY = 'diandian.mock.settings';
 
@@ -562,6 +562,28 @@ export function createMockEngine(opts: MockOptions = {}): Engine {
       let streak = t.length ? 1 : 0;
       for (let i = dow - 1; i >= 0 && wk[i]; i--) streak++;
       return { xpToday: t.reduce((x, a) => x + a.xp, 0), xpTotal: 1840 + answers.reduce((x, a) => x + a.xp, 0), streakDays: streak, bestComboToday: best };
+    },
+    decks(): DeckOverview {
+      // Realistic TOCFL totals with a learner around A1–A2 (screens and screenshots).
+      const TOT = [160, 233, 345, 479, 1100, 2203, 2666];
+      const KNOWN = [118, 92, 41, 9, 2, 0, 0];
+      const LEARN = [10, 17, 15, 6, 1, 0, 0];
+      const DUE = [6, 9, 7, 3, 0, 0, 0];
+      const hz = words.map((w) => w.hanzi);
+      const nx = (i: number) => [hz[i % hz.length], hz[(i + 1) % hz.length], hz[(i + 2) % hz.length]];
+      const levels = TOT.map((t, i) => ({ words: t, known: KNOWN[i], learning: LEARN[i], fresh: t - KNOWN[i] - LEARN[i], due: DUE[i], next: nx(i * 3) }));
+      const plan = { due: DUE.reduce((a, b) => a + b, 0), newLeft: 20 };
+      const sum = (k: 'words' | 'known' | 'learning') => levels.reduce((a, l) => a + l[k], 0);
+      const TOP: [string, string, number][] = [['個人資料', 'About me', 219], ['教育', 'School', 152], ['旅行', 'Travel', 115], ['房屋與家庭、環境', 'Home & family', 112], ['購物', 'Shopping', 109], ['其他', 'Everyday extras', 107], ['飲食', 'Food & drink', 102], ['閒暇時間、娛樂', 'Free time', 93], ['與他人的關係', 'People', 91], ['健康及身體照護', 'Health & body', 45], ['工作', 'Work', 39], ['日常生活', 'Daily life', 33]];
+      return {
+        today: { words: sum('words'), known: sum('known'), learning: sum('learning'), fresh: plan.newLeft, due: plan.due, next: nx(0) },
+        red: { words: 6, known: 0, learning: 4, fresh: 2, due: 3, next: nx(5) },
+        levels,
+        topics: TOP.map(([topic, en, n], i) => {
+          const known = Math.round(n * [0.55, 0.38, 0.3, 0.42, 0.35, 0.2, 0.5, 0.25, 0.33, 0.4, 0.15, 0.6][i]);
+          return { topic, en, words: n, known, learning: Math.round(n * 0.06), fresh: n - known - Math.round(n * 0.06), due: i % 3, next: nx(i) };
+        }),
+      };
     },
     topics() {
       const m = new Map<string, number>();

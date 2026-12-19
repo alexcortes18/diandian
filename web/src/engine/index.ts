@@ -3,7 +3,7 @@ import { ContentPack, EMPTY_MANIFEST, loadContent } from './content';
 import { EngineDB, META } from './db';
 import { displaySupport, peeksInWindow, supportFor as tableSupport } from './ruby';
 import { buildPlan, createSession, forecast, LEARN_AHEAD_MS, studied, type AnswerResult, type Core } from './session';
-import { funStats, matchRound as buildMatchRound, topicsOf } from './cards';
+import { deckOverview, emptyOverview, funStats, matchRound as buildMatchRound, topicsOf } from './cards';
 import {
   answerXp,
   capForPeek,
@@ -28,6 +28,7 @@ import {
   type CardId,
   type CharInfo,
   type Deck,
+  type DeckOverview,
   type Engine,
   type FunStats,
   type MatchRound,
@@ -53,6 +54,7 @@ import {
   type Token,
   type Word,
   type WordState,
+  THEMES,
 } from './types';
 import { State } from 'ts-fsrs';
 
@@ -83,6 +85,7 @@ export const DEFAULT_SETTINGS: Settings = {
   onboarded: false,
   name: null,
   wordColors: true,
+  theme: 'paper',
 };
 
 export const AUTO_SYNC_EVERY_MS = 5 * 60_000;
@@ -294,6 +297,13 @@ class EngineImpl implements Engine {
   /** Topics that have words, in list order (the "By topic" deck). */
   topics(): { topic: string; words: number }[] {
     return this.pack ? topicsOf(this.pack) : [];
+  }
+
+  /** §11 Anki-style counts for every deck (Home, Cards tab). */
+  decks(): DeckOverview {
+    if (!this.pack) return emptyOverview();
+    const plan = buildPlan(this.core);
+    return deckOverview(this.core, { due: plan.due, newLeft: plan.newLeft });
   }
 
   /* ───────────── support ───────────── */
@@ -844,6 +854,7 @@ function sanitizeSettings(s: Settings): Settings {
   out.accessCode = typeof out.accessCode === 'string' && out.accessCode.trim() ? out.accessCode.trim() : null;
   out.name = typeof out.name === 'string' && out.name.trim() ? out.name.trim().slice(0, 40) : null;
   out.wordColors = out.wordColors !== false;
+  if (!THEMES.includes(out.theme)) out.theme = 'paper';
   return out;
 }
 

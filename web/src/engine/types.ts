@@ -203,7 +203,13 @@ export interface Settings {
   name: string | null;
   /** Show Know (green) / Don't know (red) marks on words while reading. Default true. */
   wordColors: boolean;
+  /** Background theme (§11). Device-local. Default 'paper'. */
+  theme: Theme;
 }
+
+/** §11 Background themes: Paper (warm), Mist (cool), White, Night (dark), Auto (light theme by day, Night when the system is dark). */
+export type Theme = 'paper' | 'mist' | 'white' | 'night' | 'auto';
+export const THEMES: readonly Theme[] = ['paper', 'mist', 'white', 'night', 'auto'];
 
 export type StepId = 'review' | 'new' | 'speaking' | 'talk';
 
@@ -296,6 +302,33 @@ export type Deck =
   | { kind: 'red' }                    // words marked Don't know
   | { kind: 'level'; level: LevelIndex }
   | { kind: 'topic'; topic: string };
+
+/** §11 Anki-style counts for one deck. Words are counted by their recog card. */
+export interface DeckStats {
+  /** Words in the deck (with a meaning). */
+  words: number;
+  /** Words not started yet. */
+  fresh: number;
+  /** Words still in learning steps (recog not graduated). */
+  learning: number;
+  /** Words whose recog card graduated (Review state). */
+  known: number;
+  /** Cards of the Cards types due now (what the deck's session would review). */
+  due: number;
+  /** Up to 3 hanzi of what comes next: due words first, then the next new words. */
+  next: string[];
+}
+
+/** §11 Every deck at once, for Home and the Cards tab. */
+export interface DeckOverview {
+  /** The mixed daily deck: `due` = the plan's review count, `fresh` = new words left today. */
+  today: DeckStats;
+  red: DeckStats;
+  /** Index = LevelIndex 0..6. */
+  levels: DeckStats[];
+  /** Topics in list order, with an English name. */
+  topics: (DeckStats & { topic: string; en: string })[];
+}
 
 /** ⑧ Match-pairs bonus round (no grading). */
 export interface MatchRound { pairs: { wordId: string; hanzi: string; meaning: string }[] }
@@ -423,6 +456,8 @@ export interface Engine {
   fun(): FunStats;
   /** Topics that have words (for the "By topic" deck). */
   topics(): { topic: string; words: number }[];
+  /** §11 Counts for every deck (Home, Cards tab). Synchronous; empty decks before init. */
+  decks(): DeckOverview;
 
   // reading support (synchronous: called while rendering)
   supportFor(wordId: string): Support;

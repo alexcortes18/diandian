@@ -243,3 +243,36 @@ New words still start with the intro card (I know it · Rusty · Learn it); "Lea
 - ⑧ Match-pairs bonus round every ~10 cards (`engine.matchRound(5)`, from words just answered; 30 s timer; no grading, small XP: 5 per pair).
 - ⑨ Session end: confetti (respect reduced motion), daily ring (minutesDone / dailyMinutes), right %, best combo, XP, words faded ("no pinyin needed now"), "Keep going · 5 more".
 - Motion: 3D flip (180–250 ms), swipe with tilt and a green/red edge glow, soft success tick; all off with reduced motion. Keyboard on Mac: Space flips, ← Forgot, → Got it, ↑ too easy, 1–4 pick, Enter confirms.
+
+## 11. Home, the Cards tab and background themes (Alex's request 2026-12-19)
+
+Alex: no side panel for cards; Cards gets its own tab; Home should feel like a home (Duolingo / Anki); less dead space on a big Mac screen; try backgrounds other than white; cards are the center of the app.
+
+**Navigation.** Mac sidebar: Home · Cards · Practice · Talk · Progress · Level · Search ⌘K · Settings. Phone tabs (5): Home · Cards · Practice · Talk · Level. On the phone, Progress opens from Home's "Your words" card and from the Level page. Routes: Home stays `#/today` (label "Home"); the Cards tab is `#/decks`; a Cards session stays `#/cards?deck=…`. The ≥ 1180 px side panel on Today is gone: every session runs in the main area.
+
+**Home** (`#/today`): today first, at a glance.
+- Header: date, greeting (zh, with the name), streak chip 🔥 n and XP chip; avatar → Settings on the phone.
+- Hero "Today's cards": big total (due + new), "n reviews · m new", ≈ minutes, a stack of 3 cards showing `decks().today.next` hanzi, and the main button: Start cards / Continue cards / when all caught up "Keep going" (the current level's deck). It is the biggest thing on the screen.
+- Daily goal: ring of minutes done / dailyMinutes, XP today, week dots (M–S).
+- Your decks (Anki-style): rows Due today · My red words · the current level · the next level, each with New / Learning / Due counts (blue-ish accent / amber / green) and a thin known-of-total bar; "All decks" → `#/decks`.
+- Your words: Known (green) · Learning (amber) · Don't know (red) · New left in the current level; tap → Progress.
+- Level: CEFR per skill tiles, or "Find my level" while there's no test.
+- More practice: Speaking · Listening · Fill in · Talk (greyed with the reason when unavailable).
+- Mac ≥ 1100 px: two columns (hero + decks left; goal, words, level right), max-width about 1120 px. Phone: one column, hero first.
+- The current level = the lowest level with fresh words whose known share is under 90 %, else the next level after the last mostly known one.
+
+**Cards tab** (`#/decks`): the deck library (Anki home).
+- Hero: today's mixed deck (same component as Home).
+- Decks table: Due today · My red words, then the seven TOCFL levels (name, CEFR hint: Novice 1–2 Pre-A1, Level 1 A1, 2 A2, 3 B1, 4 B2, 5 C1), each row: known/learning/total bar, New · Learning · Due counts. Click → that deck's session.
+- Topics: tiles with zh + English name, words, known bar (12 topics).
+- New words per day stepper (Settings.newPerDay) at the bottom.
+
+**Engine** (`engine.decks()`, sync): `DeckOverview { today, red, levels[0..6], topics[] }` of `DeckStats { words, fresh, learning, known, due, next: string[≤3] }`. today.due = the plan's review count, today.fresh = new words left today. Topics carry an English name.
+
+**Themes** (`Settings.theme`, device-local, default `paper`): `paper` warm off-white canvas, `mist` cool indigo-grey canvas, `white` (the v2 look), `night` dark, `auto` (paper by day, night when the system is dark). Applied as `data-theme` on `<html>` (set before first paint from a localStorage copy to avoid a flash). Surfaces (cards, options, rows in boxes) are `--card` on the `--bg` canvas, so a tinted canvas gives the screen structure. Still no gradients; tone colors unchanged (night uses lighter variants for contrast).
+
+Tokens every screen uses (no raw hex outside the theme blocks): `--bg` canvas · `--card` raised surface · `--soft` filled control on a card · `--line` hairline · `--ink` `--ink2` `--ink3` text · `--accent` `--accent-soft` `--on-accent` · `--good` `--good-soft` · `--bad` `--bad-soft` · `--warn` `--warn-soft` (amber, "learning") · `--track` progress track · `--t1`…`--t5` tones · `--shadow` (none in light themes except the flashcard stack; a soft one allowed only on the flashcard).
+
+**Big screens.** ≥ 1280 px: a little larger type and controls (about +6 %), wider pages (regular pages ~880 px; Home and Cards ~1120 px). Never zoom the whole page (the word bubble measures positions).
+
+**Cards session on a Mac**: the card is a real card object (white `--card` on the canvas with a 2-card stack peeking below it), larger hanzi, keyboard hints under the card, same width cap so it never stretches.
