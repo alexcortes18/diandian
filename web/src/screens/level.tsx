@@ -168,6 +168,13 @@ export function LevelScreen() {
         ))}
       </div>
 
+      <a href="#/progress" className="row press lv-progress" style={{ marginTop: 14 }}
+        onClick={(e) => { if (e.metaKey || e.ctrlKey) return; e.preventDefault(); navigate('#/progress'); }}>
+        <span className="ic"><Icon name="progress" size={20} /></span>
+        <span className="t"><b>Your progress</b><small>Words known and the week ahead</small></span>
+        <span className="chev"><Icon name="chevron" size={18} /></span>
+      </a>
+
       {levels.vocab && (
         <p className="lv-vocab">
           Vocabulary <b>{bandText(levels.vocab)}</b> · ≈ {(levels.vocab.words ?? 0).toLocaleString('en-US')} list words

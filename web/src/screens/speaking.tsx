@@ -191,7 +191,7 @@ export function SpeakingCard({ card, answer, next, sentenceHint }: {
         {bad && (
           <div className="tipbox fade-in">
             <svg width="86" height="56" viewBox="0 0 86 56" aria-hidden="true">
-              <path d={IDEAL[bad.expected] ?? IDEAL[5]} stroke="#B9BDC4" strokeWidth="2" strokeDasharray="4 4" fill="none" strokeLinecap="round" />
+              <path d={IDEAL[bad.expected] ?? IDEAL[5]} stroke="var(--ink3)" strokeWidth="2" strokeDasharray="4 4" fill="none" strokeLinecap="round" />
               {bad.contour.length > 1 && (
                 <polyline fill="none" stroke="var(--bad)" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"
                   points={bad.contour.map((v, i) => `${8 + (70 * i) / (bad.contour.length - 1)},${Math.max(4, Math.min(52, 28 - v * 3.5))}`).join(' ')} />

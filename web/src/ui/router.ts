@@ -4,6 +4,8 @@ import type { Deck, LevelIndex, SessionMode, Skill } from '../engine/types';
 
 export type Route =
   | { name: 'today' }
+  /** §11 The Cards tab: the deck library (Anki home). */
+  | { name: 'decks' }
   | { name: 'practice' }
   | { name: 'talk'; scenario?: string }
   | { name: 'progress' }
@@ -62,6 +64,7 @@ export function parseRoute(hash: string): Route {
   const [head, a, b] = parts;
   switch (head) {
     case 'practice': return { name: 'practice' };
+    case 'decks': return { name: 'decks' };
     case 'talk': return a ? { name: 'talk', scenario: a } : { name: 'talk' };
     case 'progress': return { name: 'progress' };
     case 'settings': return { name: 'settings' };

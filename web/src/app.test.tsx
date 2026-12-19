@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ApiResult, StatusResponse } from './engine/types';
 import { App } from './app';
@@ -31,6 +31,7 @@ describe('hash routes', () => {
   it('parses every contract route and round-trips', () => {
     const cases: [string, Route][] = [
       ['#/today', { name: 'today' }],
+      ['#/decks', { name: 'decks' }],
       ['#/practice', { name: 'practice' }],
       ['#/talk', { name: 'talk' }],
       ['#/talk/night-market', { name: 'talk', scenario: 'night-market' }],
@@ -192,6 +193,61 @@ describe('App routing', () => {
     await act(async () => navigate('#/word/w00015'));
     await flush();
     expect(screen.getByText('habit; to be used to')).toBeTruthy();
+  });
+});
+
+describe('§11 navigation: Home, the Cards tab, no side panel', () => {
+  const signedIn = async () => {
+    const engine = createMockEngine({ latency: 0, persist: false });
+    await engine.setSettings({ onboarded: true, accessCode: 'right' });
+    return engine;
+  };
+  /** Pretends the window is `width` px wide for `min-width` media queries. */
+  const orig = window.matchMedia;
+  const viewport = (width: number) => {
+    window.matchMedia = ((q: string) => {
+      const m = /min-width:\s*(\d+)px/.exec(q);
+      return {
+        matches: m ? width >= Number(m[1]) : false, media: q, onchange: null,
+        addEventListener: () => undefined, removeEventListener: () => undefined, addListener: () => undefined, removeListener: () => undefined, dispatchEvent: () => false,
+      };
+    }) as typeof window.matchMedia;
+  };
+  afterEach(() => { window.matchMedia = orig; });
+
+  it('phone: Home · Cards · Practice · Talk · Level; Cards is active on #/decks; Progress opens from Home', async () => {
+    viewport(390);
+    render(<App engine={await signedIn()} />);
+    await flush(); await flush();
+    const tabs = within(screen.getByRole('navigation', { name: 'Main' })).getAllByRole('link');
+    expect(tabs.map((t) => t.textContent)).toEqual(['Home', 'Cards', 'Practice', 'Talk', 'Level']);
+    expect(tabs[0].getAttribute('aria-current')).toBe('page');
+    await act(async () => { fireEvent.click(tabs[1]); });
+    await flush();
+    expect(window.location.hash).toBe('#/decks');
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Cards');
+    expect(screen.getByRole('link', { name: 'Cards' }).getAttribute('aria-current')).toBe('page');
+    await act(async () => navigate('#/today'));
+    await flush();
+    await act(async () => { fireEvent.click(screen.getByRole('link', { name: /^Your words/ })); });
+    await flush();
+    expect(window.location.hash).toBe('#/progress');
+  });
+
+  it('Mac (wide): sidebar with Cards; Today has no side panel; a Cards session runs in the main area', async () => {
+    viewport(1440);
+    render(<App engine={await signedIn()} />);
+    await flush(); await flush();
+    const side = screen.getByRole('complementary', { name: 'Main' });
+    expect([...side.querySelectorAll('.nav a, .nav button')].map((x) => x.textContent?.replace('⌘K', '')))
+      .toEqual(['Home', 'Cards', 'Practice', 'Talk', 'Progress', 'Level', 'Search', 'Settings']);
+    expect(document.querySelector('.today-panel, .today-split')).toBeNull();
+    expect(screen.queryByText('Tap to flip')).toBeNull(); // no session on Home
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Continue cards/ })); });
+    await flush(); await flush();
+    expect(window.location.hash).toBe('#/cards');
+    expect(document.querySelector('main .ck-session, main .session')).toBeTruthy();
+    expect(within(side).getByRole('link', { name: 'Cards' }).getAttribute('aria-current')).toBe('page');
   });
 });
 

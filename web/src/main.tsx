@@ -1,9 +1,9 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { registerSW } from 'virtual:pwa-register';
+import './styles.css';
 import { App } from './app';
 import { createEngine } from './engine';
-import './styles.css';
 
 const engine = createEngine();
 

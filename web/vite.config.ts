@@ -17,8 +17,8 @@ export default defineConfig({
         start_url: '/',
         scope: '/',
         display: 'standalone',
-        background_color: '#FFFFFF',
-        theme_color: '#FFFFFF',
+        background_color: '#f6f3ed',
+        theme_color: '#f6f3ed',
         icons: [
           { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png' },
           { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png' },
@@ -65,5 +65,8 @@ export default defineConfig({
     environment: 'node',
     passWithNoTests: true,
     include: ['src/**/*.test.{ts,tsx}', 'api/**/*.test.ts'],
+    // Half the cores: the engine has timing tests (performance budgets, background sync) that a
+    // fully loaded machine can starve.
+    maxWorkers: '50%',
   },
 });

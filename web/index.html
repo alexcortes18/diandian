@@ -1,13 +1,29 @@
 <!doctype html>
-<html lang="zh-Hant-TW">
+<html lang="zh-Hant-TW" data-theme="paper">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="theme-color" content="#FFFFFF" />
+    <meta name="theme-color" content="#f6f3ed" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="點點" />
+    <script>
+      // Theme before the first paint (no flash). Same rules as src/ui/theme.ts: the stored setting, 'auto' = Night
+      // when the system is dark, else Paper.
+      (function () {
+        var bg = { paper: '#f6f3ed', mist: '#f1f2f7', white: '#ffffff', night: '#0f1115' };
+        var t = 'paper';
+        try { t = localStorage.getItem('diandian.theme') || 'paper'; } catch (e) {}
+        if (t === 'auto') t = window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches ? 'night' : 'paper';
+        if (!bg[t]) t = 'paper';
+        document.documentElement.setAttribute('data-theme', t);
+        var m = document.querySelector('meta[name="theme-color"]');
+        if (m) m.setAttribute('content', bg[t]);
+        var s = document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');
+        if (s && t === 'night') s.setAttribute('content', 'black-translucent');
+      })();
+    </script>
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
     <link rel="icon" href="/icons/icon-192.png" />
     <title>點點 Diǎndiǎn</title>

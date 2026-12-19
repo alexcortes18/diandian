@@ -181,7 +181,7 @@ describe('sync client', () => {
     expect(rb.pulled).toBe(4500);
     const pulls = server.calls.filter((x) => x.path === '/api/sync' && x.body!.deviceId === b.engine.internals.deviceId);
     expect(pulls.length).toBe(Math.ceil(4500 / 700));
-  });
+  }, 20_000); // 5,000 events through fake IndexedDB: ~3 s alone, slower when every test file runs at once
 
   it('keeps the cursor in IndexedDB across restarts', async () => {
     const server = new FakeServer();
@@ -275,8 +275,8 @@ describe('sync client', () => {
     const server = new FakeServer();
     const c = clock(local(2026, 12, 18, 9));
     const a = await device(server, c, uniqueDb('auto'), true);
-    await new Promise((r) => setTimeout(r, 10)); // the start-up sync
     const syncCalls = () => server.calls.filter((x) => x.path === '/api/sync').length;
+    await vi.waitFor(() => expect(syncCalls()).toBeGreaterThanOrEqual(1), { timeout: 3000, interval: 5 }); // the start-up sync
     const startCalls = syncCalls();
     expect(startCalls).toBeGreaterThanOrEqual(1);
     await a.engine.setSettings({ newPerDay: 50 });
@@ -291,12 +291,12 @@ describe('sync client', () => {
     for (let i = 0; i < 5; i++) {
       await a.engine.peek(`w0000${i + 1}`, 'x');
     }
-    await new Promise((r) => setTimeout(r, 10));
-    expect(syncCalls()).toBeGreaterThan(startCalls);
+    // auto-sync runs in the background: wait for it (a busy machine may take longer than a few ms)
+    await vi.waitFor(() => expect(syncCalls()).toBeGreaterThan(startCalls), { timeout: 3000, interval: 5 });
+    await a.engine.sync(); // let that sync finish: a sync in flight absorbs the next trigger
     const afterBatch = syncCalls();
     s.finish();
-    await new Promise((r) => setTimeout(r, 10));
-    expect(syncCalls()).toBeGreaterThan(afterBatch);
+    await vi.waitFor(() => expect(syncCalls()).toBeGreaterThan(afterBatch), { timeout: 3000, interval: 5 });
   });
 });
 

@@ -3,9 +3,10 @@
 // by itself 0.8 s after a right answer (tap or Enter to go sooner); a wrong answer waits for Continue.
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Grade, MatchRound, Outcome, Tone, Word } from '../engine/types';
-import { Button, Option, type OptionState } from '../ui/components';
+import { Button, KeyHints, Option, type KeyHint, type OptionState } from '../ui/components';
 import { useEngine, useSettings } from '../ui/engine-context';
 import { isHan } from '../ui/format';
+import { MAC, useMedia } from '../ui/media';
 import { swipeDecision, useReducedMotion, type Swipe } from '../ui/fun';
 import { Icon, PlayGlyph } from '../ui/icons';
 import { BubbleScope, HanziText, Pinyin, Reading, SentenceRuby } from '../ui/ruby';
@@ -50,7 +51,7 @@ function useAnswerFlow(answer: CardProps<'meaning'>['answer'], next: () => void)
 
 /** Bottom of a card: keys hint while answering; a green line after a right answer; the sheet after a wrong one. */
 function Footer({ verdict, onContinue, wrong, idle, keys }: {
-  verdict: Verdict; onContinue: () => void; wrong?: ReactNode; idle?: ReactNode; keys?: string;
+  verdict: Verdict; onContinue: () => void; wrong?: ReactNode; idle?: ReactNode; keys?: readonly KeyHint[];
 }) {
   if (verdict === 'wrong') {
     return (
@@ -73,7 +74,7 @@ function Footer({ verdict, onContinue, wrong, idle, keys }: {
   return (
     <div className="dock ck-dock">
       {idle}
-      {keys && <div className="keys">{keys}</div>}
+      {keys && <KeyHints hints={keys} />}
     </div>
   );
 }
@@ -101,14 +102,37 @@ function continueOnTap(answered: boolean, verdict: Verdict, go: () => void) {
   return answered && verdict === 'right' ? { onClick: () => go() } : {};
 }
 
+/** Two cards peeking beneath the card on top (drawn behind it, never moved with it). */
+function Stack() {
+  return <div className="ck-stack" aria-hidden="true"><i /><i /></div>;
+}
+
+/** The prompt of a quiz card (③–⑦), shown as a card on its stack. */
+function PromptCard({ children }: { children: ReactNode }) {
+  return (
+    <div className="ck-pdeck">
+      <Stack />
+      <div className="ck-pcard ck-prompt">{children}</div>
+    </div>
+  );
+}
+
+/** Number of characters, so long words shrink to fit the card (CSS --n). */
+const hzLen = (hanzi: string) => ({ ['--n' as string]: Math.max(1, [...hanzi].length) });
+
+const PICK: readonly KeyHint[] = [['1–4', 'pick'], ['Enter', 'continue']];
+
 /* ───────────── ① flip card (swipe) ───────────── */
 
 const STAMP: Record<Swipe, string> = { left: 'Forgot', right: 'Got it', up: 'Too easy' };
 const GRADE_OF: Record<Swipe, Grade> = { left: 1, right: 3, up: 4 };
 const HOLD_EASY_MS = 550;
+const FLIP_FRONT_KEYS: readonly KeyHint[] = [['Space', 'flip'], ['←', 'Forgot'], ['→', 'Got it'], ['↑', 'Too easy']];
+const FLIP_BACK_KEYS: readonly KeyHint[] = [['←', 'Forgot'], ['→', 'Got it'], ['↑', 'Too easy'], ['P', 'play']];
 
 export function FlipCard({ card, answer, next }: CardProps<'flip'>) {
   const reduced = useReducedMotion();
+  const mac = useMedia(MAC);
   const say = useSay(card.word);
   const { word, sentence } = card;
   const [flipped, setFlipped] = useState(false);
@@ -191,41 +215,44 @@ export function FlipCard({ card, answer, next }: CardProps<'flip'>) {
   }
 
   return (
-    <div className="card ck">
+    <div className="card ck ck-flipcard">
       <div className="stage ck-stage">
         <div className="ck-col ck-flip-col">
-          <div ref={el} className={`ck-flip${drag ? ' dragging' : ''}${gone ? ' gone' : ''}`}
-            style={{ transform: transform || undefined, opacity: gone && reduced ? 0 : undefined }}
-            onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp}
-            onPointerCancel={() => { start.current = null; setDrag(null); }}
-            onClick={onClick} data-testid="flip-card"
-            role="group" aria-roledescription="flash card"
-            aria-label={flipped ? `${word.hanzi}: ${word.meanings[0] ?? ''}. Swipe right if you got it, left if you forgot` : `${word.hanzi}. Tap to flip`}>
-            <div className={`ck-inner${flipped ? ' flipped' : ''}`}>
-              <div className="ck-face front" aria-hidden={flipped}>
-                <BubbleScope disable={word.id}><div className="ck-hz big"><HanziText text={word.hanzi} word={word} /></div></BubbleScope>
-                <div className="ck-hint">Tap to flip</div>
-              </div>
-              <div className="ck-face back" aria-hidden={!flipped}>
-                <div className="ck-hz med"><HanziText text={word.hanzi} word={word} /></div>
-                <div className="ck-py-row">
-                  <span className="ck-py"><Reading word={word} /></span>
-                  <button type="button" className="ck-audio press" aria-label="Play the word (P)" onClick={(e) => { e.stopPropagation(); say(); }} tabIndex={flipped ? 0 : -1}>
-                    <Icon name="sound" size={16} />
-                  </button>
+          <div className="ck-deck">
+            <Stack />
+            <div ref={el} className={`ck-flip${drag ? ' dragging' : ''}${gone ? ' gone' : ''}`}
+              style={{ transform: transform || undefined, opacity: gone && reduced ? 0 : undefined }}
+              onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp}
+              onPointerCancel={() => { start.current = null; setDrag(null); }}
+              onClick={onClick} data-testid="flip-card"
+              role="group" aria-roledescription="flash card"
+              aria-label={flipped ? `${word.hanzi}: ${word.meanings[0] ?? ''}. Swipe right if you got it, left if you forgot` : `${word.hanzi}. Tap to flip`}>
+              <div className={`ck-inner${flipped ? ' flipped' : ''}`}>
+                <div className="ck-face front" aria-hidden={flipped}>
+                  <BubbleScope disable={word.id}><div className="ck-hz big" style={hzLen(word.hanzi)}><HanziText text={word.hanzi} word={word} /></div></BubbleScope>
+                  <div className="ck-hint">{mac ? 'Click to flip' : 'Tap to flip'}</div>
                 </div>
-                <div className="ck-mean">{word.meanings.slice(0, 2).join('; ') || '—'}</div>
-                {sentence && (
-                  <div className="ck-ex">
-                    <div className="s"><SentenceRuby sentence={sentence} highlight={word.id} /></div>
-                    <div className="tr">{sentence.en}</div>
+                <div className="ck-face back" aria-hidden={!flipped}>
+                  <div className="ck-hz med" style={hzLen(word.hanzi)}><HanziText text={word.hanzi} word={word} /></div>
+                  <div className="ck-py-row">
+                    <span className="ck-py"><Reading word={word} /></span>
+                    <button type="button" className="ck-audio press" aria-label="Play the word (P)" onClick={(e) => { e.stopPropagation(); say(); }} tabIndex={flipped ? 0 : -1}>
+                      <Icon name="sound" size={16} />
+                    </button>
                   </div>
-                )}
+                  <div className="ck-mean">{word.meanings.slice(0, 2).join('; ') || '—'}</div>
+                  {sentence && (
+                    <div className="ck-ex">
+                      <div className="s"><SentenceRuby sentence={sentence} highlight={word.id} /></div>
+                      <div className="tr">{sentence.en}</div>
+                    </div>
+                  )}
+                </div>
               </div>
+              <i className="ck-glow good" style={{ opacity: lean === 'right' || lean === 'up' || gone === 'right' || gone === 'up' ? 1 : dx > 0 ? pull * 0.7 : 0 }} />
+              <i className="ck-glow bad" style={{ opacity: lean === 'left' || gone === 'left' ? 1 : dx < 0 ? pull * 0.7 : 0 }} />
+              {(lean || gone) && <span className={`ck-stamp ${lean ?? gone}`}>{STAMP[(lean ?? gone)!]}</span>}
             </div>
-            <i className="ck-glow good" style={{ opacity: lean === 'right' || lean === 'up' || gone === 'right' || gone === 'up' ? 1 : dx > 0 ? pull * 0.7 : 0 }} />
-            <i className="ck-glow bad" style={{ opacity: lean === 'left' || gone === 'left' ? 1 : dx < 0 ? pull * 0.7 : 0 }} />
-            {(lean || gone) && <span className={`ck-stamp ${lean ?? gone}`}>{STAMP[(lean ?? gone)!]}</span>}
           </div>
         </div>
       </div>
@@ -244,9 +271,12 @@ export function FlipCard({ card, answer, next }: CardProps<'flip'>) {
             </button>
           </div>
         ) : (
-          <button type="button" className="ck-swipe-hint" onClick={flip}>← swipe: forgot · swipe: got it →</button>
+          <>
+            <button type="button" className="ck-swipe-hint" onClick={flip}>← swipe: forgot · swipe: got it →</button>
+            <button type="button" className="btn line ck-show press" onClick={flip} tabIndex={-1}>Show answer</button>
+          </>
         )}
-        <div className="keys">{flipped ? '← Forgot · → Got it · ↑ Too easy · P plays' : 'Space flips · ← Forgot · → Got it · ↑ Too easy'}</div>
+        <KeyHints hints={flipped ? FLIP_BACK_KEYS : FLIP_FRONT_KEYS} />
       </div>
     </div>
   );
@@ -280,12 +310,12 @@ export function MeaningCard({ card, answer, next }: CardProps<'meaning'>) {
     <div className="card ck">
       <div className="stage ck-stage" {...continueOnTap(flow.answered, flow.verdict, flow.go)}>
         <div className="ck-col ck-top">
-          <div className="ck-prompt">
+          <PromptCard>
             {flow.answered
-              ? <div className="ck-hz med"><HanziText text={word.hanzi} word={word} /></div>
-              : <BubbleScope disable={word.id}><div className="ck-hz med"><HanziText text={word.hanzi} word={word} /></div></BubbleScope>}
+              ? <div className="ck-hz med" style={hzLen(word.hanzi)}><HanziText text={word.hanzi} word={word} /></div>
+              : <BubbleScope disable={word.id}><div className="ck-hz med" style={hzLen(word.hanzi)}><HanziText text={word.hanzi} word={word} /></div></BubbleScope>}
             <div className="ck-py ck-reserve" aria-hidden={!flow.answered}>{flow.answered && <Reading word={word} />}</div>
-          </div>
+          </PromptCard>
           <div className="ck-q">What does it mean?</div>
           <div className="opts-col ck-opts" role="group" aria-label="Meanings">
             {card.options.map((o, i) => (
@@ -295,7 +325,7 @@ export function MeaningCard({ card, answer, next }: CardProps<'meaning'>) {
           </div>
         </div>
       </div>
-      <Footer verdict={flow.verdict} onContinue={() => void flow.go()} wrong={<WordAnswer word={word} />} keys="1–4 picks · Enter continues" />
+      <Footer verdict={flow.verdict} onContinue={() => void flow.go()} wrong={<WordAnswer word={word} />} keys={[...PICK, ['P', 'play']]} />
     </div>
   );
 }
@@ -340,14 +370,14 @@ export function ReverseCard({ card, answer, next }: CardProps<'reverse'>) {
     <div className="card ck">
       <div className="stage ck-stage" {...continueOnTap(flow.answered, flow.verdict, flow.go)}>
         <div className="ck-col ck-top">
-          <div className="ck-prompt">
+          <PromptCard>
             <div className="ck-sub">Which one is</div>
             <div className="ck-en">“{word.meanings[0] ?? '—'}”</div>
-          </div>
+          </PromptCard>
           <HanziTiles options={card.options} right={right} picked={picked} onPick={choose} label="Words" />
         </div>
       </div>
-      <Footer verdict={flow.verdict} onContinue={() => void flow.go()} wrong={<WordAnswer word={word} />} keys="1–4 picks · Enter continues" />
+      <Footer verdict={flow.verdict} onContinue={() => void flow.go()} wrong={<WordAnswer word={word} />} keys={PICK} />
     </div>
   );
 }
@@ -386,20 +416,22 @@ export function ListenPickCard({ card, answer, next }: CardProps<'listenpick'>) 
     <div className="card ck">
       <div className="stage ck-stage" {...continueOnTap(flow.answered, flow.verdict, flow.go)}>
         <div className="ck-col ck-top">
-          <div className="ck-player">
-            <button type="button" className={`play-big press${playing ? ' playing' : ''}`} aria-label="Play again (R)" onClick={(e) => { e.stopPropagation(); void listen(); }}>
-              {playing ? <Icon name="sound" size={32} stroke={2} /> : <PlayGlyph size={30} />}
-            </button>
-            <div className="ck-replay">
-              <button type="button" className="text-btn accent" onClick={(e) => { e.stopPropagation(); void listen(); }}>Replay</button>
-              <span aria-hidden="true">·</span>
-              <button type="button" className="text-btn accent" aria-label="Replay slowly (S)" onClick={(e) => { e.stopPropagation(); void listen(0.8); }}>0.8×</button>
+          <PromptCard>
+            <div className="ck-player">
+              <button type="button" className={`play-big press${playing ? ' playing' : ''}`} aria-label="Play again (R)" onClick={(e) => { e.stopPropagation(); void listen(); }}>
+                {playing ? <Icon name="sound" size={32} stroke={2} /> : <PlayGlyph size={30} />}
+              </button>
+              <div className="ck-replay">
+                <button type="button" className="text-btn accent" onClick={(e) => { e.stopPropagation(); void listen(); }}>Replay</button>
+                <span aria-hidden="true">·</span>
+                <button type="button" className="text-btn accent" aria-label="Replay slowly (S)" onClick={(e) => { e.stopPropagation(); void listen(0.8); }}>0.8×</button>
+              </div>
             </div>
-          </div>
+          </PromptCard>
           <HanziTiles options={card.options} right={right} picked={picked} onPick={choose} label="Which word did you hear?" />
         </div>
       </div>
-      <Footer verdict={flow.verdict} onContinue={() => void flow.go()} wrong={<WordAnswer word={word} />} keys="R replays · S slows down · 1–4 picks" />
+      <Footer verdict={flow.verdict} onContinue={() => void flow.go()} wrong={<WordAnswer word={word} />} keys={[['R', 'replay'], ['S', 'slower'], ['1–4', 'pick']]} />
     </div>
   );
 }
@@ -464,11 +496,11 @@ export function ToneCard({ card, answer, next }: CardProps<'tone'>) {
     <div className="card ck">
       <div className="stage ck-stage" {...continueOnTap(flow.answered, flow.verdict, flow.go)}>
         <div className="ck-col ck-top">
-          <div className="ck-prompt">
-            <BubbleScope disable={word.id}><div className="ck-hz med"><HanziText text={word.hanzi} word={word} /></div></BubbleScope>
+          <PromptCard>
+            <BubbleScope disable={word.id}><div className="ck-hz med" style={hzLen(word.hanzi)}><HanziText text={word.hanzi} word={word} /></div></BubbleScope>
             <div className="ck-py ck-reserve" aria-hidden={!checked}>{checked && <Pinyin syl={word.syl} tones={word.tones} />}</div>
             <div className="ck-sub">{word.meanings[0] ?? ''} · pick the tones</div>
-          </div>
+          </PromptCard>
           <div className="ck-tones">
             {rows.map((i) => (
               <div className="ck-tone-row" key={i} role="radiogroup" aria-label={`Tone of ${cps[i]}`}>
@@ -491,7 +523,7 @@ export function ToneCard({ card, answer, next }: CardProps<'tone'>) {
       <Footer verdict={flow.verdict} onContinue={() => void flow.go()}
         wrong={<WordAnswer word={word} />}
         idle={<Button disabled={!ready} onClick={check}>Check</Button>}
-        keys="1–4 tones · 5 neutral · Backspace undoes · Enter checks" />
+        keys={[['1–4', 'tone'], ['5', 'neutral'], ['⌫', 'undo'], ['Enter', 'check']]} />
     </div>
   );
 }
@@ -540,11 +572,11 @@ export function BuildCard({ card, answer, next }: CardProps<'build'>) {
     <div className="card ck">
       <div className="stage ck-stage" {...continueOnTap(flow.answered, flow.verdict, flow.go)}>
         <div className="ck-col ck-top">
-          <div className="ck-prompt">
+          <PromptCard>
             <div className="ck-sub">Build the word</div>
             <div className="ck-en sm">{word.meanings[0] ?? '—'}</div>
             <div className="ck-py"><Pinyin syl={word.syl} tones={word.tones} sep=" " /></div>
-          </div>
+          </PromptCard>
           <div className="ck-slots" role="group" aria-label="Your word">
             {target.map((c, s) => {
               const ti = placed[s];
@@ -572,7 +604,7 @@ export function BuildCard({ card, answer, next }: CardProps<'build'>) {
           </div>
         </div>
       </div>
-      <Footer verdict={flow.verdict} onContinue={() => void flow.go()} wrong={<WordAnswer word={word} />} keys="1–9 taps a character · Backspace undoes" />
+      <Footer verdict={flow.verdict} onContinue={() => void flow.go()} wrong={<WordAnswer word={word} />} keys={[['1–9', 'tap a character'], ['⌫', 'undo']]} />
     </div>
   );
 }

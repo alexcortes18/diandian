@@ -1,5 +1,5 @@
 // Shared v2 components: Button, Option, GradeButtons, ProgressBar, Pill, PlanStepRow, TopBar, ModeToggle,
-// Switch, Segmented, Toast, Confirm, SkillBands.
+// Switch, Segmented, Toast, Confirm, SkillBands, KeyHints.
 import { useEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from 'react';
 import type { Grade, PlanStep, ReadingMode, SkillBand } from '../engine/types';
 import { useEngine, useSettings } from './engine-context';
@@ -61,6 +61,22 @@ export function ProgressBar({ value, label }: { value: number; label?: string })
   return (
     <div className="progress" role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(pct)}>
       <i style={{ width: `${pct}%` }} />
+    </div>
+  );
+}
+
+/** One keyboard hint: the key cap(s), then what it does. */
+export type KeyHint = readonly [keys: string | readonly string[], does: string];
+
+/** Small key caps under a card (Mac only; hidden on the phone by CSS): "[Space] flip  [←] Forgot …". */
+export function KeyHints({ hints }: { hints: readonly KeyHint[] }) {
+  return (
+    <div className="keys">
+      {hints.map(([k, does]) => (
+        <span className="kh" key={does}>
+          {(typeof k === 'string' ? [k] : k).map((c) => <kbd key={c}>{c}</kbd>)}{does}
+        </span>
+      ))}
     </div>
   );
 }

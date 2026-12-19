@@ -156,7 +156,7 @@ describe('decks() (§11)', () => {
     const s = await engine.session('cards', { deck: { kind: 'level', level: 0 }, size: 3 });
     const c = (await s.next())!;
     expect(c.kind).toBe('intro');
-    await s.answer(c, { kind: 'intro', known: false, ms: 2000 });
+    await s.answer(c, { kind: 'intro', known: false });
     d = engine.decks();
     expect(d.levels[0].learning).toBe(1);
     expect(d.levels[0].fresh).toBe(d.levels[0].words - 1);

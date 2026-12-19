@@ -9,7 +9,6 @@ import { createMockEngine } from '../ui/mock-engine';
 import { PeekProvider } from '../ui/ruby';
 import { BuildCard, FlipCard, MatchRoundView, MeaningCard, ToneCard } from './cards';
 import { CardsEnd, CardsSession, isRight, xpFor } from './cards-session';
-import { DeckChooser } from './practice';
 
 vi.mock('../ui/voice', async (orig) => ({ ...(await orig<typeof import('../ui/voice')>()), play: vi.fn(async () => undefined), stopAudio: vi.fn() }));
 
@@ -308,24 +307,7 @@ describe('⑨ session end', () => {
   });
 });
 
-describe('Practice deck chooser', () => {
-  it('lists Due today, red words (count), levels and topics, and opens #/cards with the deck', async () => {
-    const engine = mock();
-    await engine.mark('w00009', false, 'test');
-    await engine.mark('w00010', false, 'test');
-    wrap(engine, <DeckChooser />);
-    await wait(5);
-    expect(screen.getByRole('button', { name: /My red words/ }).textContent).toContain('2');
-    fireEvent.click(screen.getByRole('button', { name: /By topic/ }));
-    fireEvent.click(screen.getByRole('button', { name: /飲食/ }));
-    expect(decodeURIComponent(window.location.hash)).toBe('#/cards?deck=topic&topic=飲食');
-    fireEvent.click(screen.getByRole('button', { name: /By level/ }));
-    fireEvent.click(screen.getByRole('button', { name: /Novice 2/ }));
-    expect(window.location.hash).toBe('#/cards?deck=level&level=1');
-    fireEvent.click(screen.getByRole('button', { name: /My red words/ }));
-    expect(window.location.hash).toBe('#/cards?deck=red');
-  });
-});
+// The deck chooser moved to the Cards tab (#/decks, §11): see decks.test.tsx.
 
 describe('⑨ Keep going', () => {
   it('offers 5 more when the deck has cards, "That’s all for today" when it has none', async () => {

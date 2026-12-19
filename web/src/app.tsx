@@ -1,4 +1,5 @@
 // App shell: engine init, hash routes, phone layout (bottom tabs) and Mac layout (sidebar, ⌘K search).
+// Every screen, Cards sessions included, runs in the main area (§11: no side panel).
 import { useEffect, useState } from 'react';
 import type { Engine } from './engine/types';
 import { isSignedIn } from './ui/auth';
@@ -6,8 +7,10 @@ import { EngineProvider, useEngine, useSettings } from './ui/engine-context';
 import { MAC, useMedia } from './ui/media';
 import { Sidebar, Tabbar, type TabKey } from './ui/nav';
 import { WordBubbleProvider } from './ui/ruby';
+import { ThemeSync } from './ui/theme';
 import { navigate, useRoute, type Route } from './ui/router';
 import { CardsSession } from './screens/cards-session';
+import { DecksScreen } from './screens/decks';
 import { LevelScreen } from './screens/level';
 import { PlacementScreen } from './screens/placement';
 import { PracticeScreen } from './screens/practice';
@@ -42,6 +45,7 @@ export function App({ engine }: { engine: Engine }) {
   }
   return (
     <EngineProvider engine={engine}>
+      <ThemeSync />
       <WordBubbleProvider>
         <Shell />
       </WordBubbleProvider>
@@ -51,15 +55,17 @@ export function App({ engine }: { engine: Engine }) {
 
 function tabOf(r: Route): TabKey | 'settings' | null {
   switch (r.name) {
-    case 'today': case 'practice': case 'progress': case 'level': case 'settings': return r.name;
+    case 'today': case 'decks': case 'practice': case 'progress': case 'level': case 'settings': return r.name;
     case 'talk': return 'talk';
+    case 'cards': return 'decks'; // a Cards session belongs to the Cards tab (Mac sidebar)
     default: return null;
   }
 }
 
 /** Screens that show the phone tab bar. Sessions, word detail, chat and summary are full screen. */
 function hasTabbar(r: Route): boolean {
-  return r.name === 'today' || r.name === 'practice' || r.name === 'progress' || r.name === 'level' || (r.name === 'talk' && !r.scenario);
+  return r.name === 'today' || r.name === 'decks' || r.name === 'practice' || r.name === 'progress' || r.name === 'level'
+    || (r.name === 'talk' && !r.scenario);
 }
 
 export function Shell() {
@@ -108,6 +114,7 @@ export function Shell() {
 function Screen({ route }: { route: Route }) {
   switch (route.name) {
     case 'today': return <TodayScreen />;
+    case 'decks': return <DecksScreen />;
     case 'practice': return <PracticeScreen />;
     case 'talk': return <TalkScreen key={route.scenario ?? 'list'} scenario={route.scenario} />;
     case 'progress': return <ProgressScreen />;

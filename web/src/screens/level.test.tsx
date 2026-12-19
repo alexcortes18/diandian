@@ -100,16 +100,16 @@ describe('Level page', () => {
 });
 
 describe('navigation', () => {
-  it('phone: 5 tabs Today · Practice · Talk · Level · Progress; Mac: Level between Progress and Search', () => {
+  it('phone: 5 tabs Home · Cards · Practice · Talk · Level; Mac: Home · Cards · Practice · Talk · Progress · Level · Search (§11)', () => {
     render(<Tabbar active="level" />);
     const tabs = screen.getAllByRole('link');
-    expect(tabs.map((t) => t.textContent)).toEqual(['Today', 'Practice', 'Talk', 'Level', 'Progress']);
-    expect(tabs[3].getAttribute('href')).toBe('#/level');
-    expect(tabs[3].getAttribute('aria-current')).toBe('page');
+    expect(tabs.map((t) => t.textContent)).toEqual(['Home', 'Cards', 'Practice', 'Talk', 'Level']);
+    expect(tabs.map((t) => t.getAttribute('href'))).toEqual(['#/today', '#/decks', '#/practice', '#/talk', '#/level']);
+    expect(tabs[4].getAttribute('aria-current')).toBe('page');
     cleanup();
     render(<Sidebar active="level" onSearch={() => undefined} />);
     const items = [...document.querySelectorAll('.nav a, .nav button')].map((x) => x.textContent?.replace('⌘K', ''));
-    expect(items).toEqual(['Today', 'Practice', 'Talk', 'Progress', 'Level', 'Search', 'Settings']);
+    expect(items).toEqual(['Home', 'Cards', 'Practice', 'Talk', 'Progress', 'Level', 'Search', 'Settings']);
   });
 });
 
