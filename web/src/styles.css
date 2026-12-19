@@ -98,11 +98,14 @@
 
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; background: var(--bg); }
-html, body { overflow-x: hidden; }
+/* The viewport scrolls. body must NOT become a scroll container (overflow-x: hidden on both html and body
+   makes it one): with overscroll-behavior on it, mouse-wheel scrolling got stuck. clip doesn't create one. */
+html { overflow-x: hidden; overscroll-behavior-y: none; }
+body { overflow-x: clip; }
 body {
   background: var(--bg); color: var(--ink); font-family: var(--latin); font-size: 15px; line-height: 1.4;
   -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale;
-  -webkit-tap-highlight-color: transparent; overscroll-behavior-y: none;
+  -webkit-tap-highlight-color: transparent;
 }
 ::selection { background: var(--accent-soft); }
 #root { min-height: 100dvh; }
