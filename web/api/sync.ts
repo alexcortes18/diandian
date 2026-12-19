@@ -1,19 +1,37 @@
-// POST /api/sync — append-only answer log shared by Alex's devices.
-// Storage: one Redis list of event JSON in arrival order plus a set of seen ids, so a retried
-// push never stores a duplicate. The cursor is a position in that list.
-// Every cursor carries the store's epoch, so a wiped/replaced store is detected and the devices
-// re-upload their full history (SyncResponse.reset).
-// Per call: 1 rate-limit script + 1 epoch script + append scripts (only when there are events,
-// ≤ 500 per script) + 1 read pipeline = ≤ 7 store requests.
+// POST /api/sync — append-only answer log of the signed-in user, shared by their devices.
+// Storage: per user (CONTRACTS §12: `log:u:<id>`, `ids:u:<id>`, `epoch:u:<id>`) one Redis list of
+// event JSON in arrival order plus a set of seen ids, so a retried push never stores a duplicate.
+// The cursor is a position in that list. A user's log holds at most LOG_CAP events.
+// Every cursor carries the log's epoch, so a wiped/replaced store is detected and the devices
+// re-upload their full history (SyncResponse.reset). The legacy claim renames the old shared log
+// (epoch included) into the admin's, so cursors from before accounts stay valid.
+// Per call: 3–4 session reads + 1 rate-limit script + 1 epoch script + append scripts (only when
+// there are events, ≤ 500 per script) + 1 read pipeline.
 import { randomBytes } from 'node:crypto';
 import type { AnswerEvent, CardType, EventKind, Exercise, SyncRequest, SyncResponse } from '../src/engine/types.js';
-import { BODY_LIMITS, HttpError, handle, ok, readJsonLimited, requireAccess, windowRules } from './_guard.js';
+import { BODY_LIMITS, HttpError, handle, minuteBucket, ok, readJsonLimited, utcDay, windowRules, type LimitRule } from './_guard.js';
 import { getStore, type Store } from './_store.js';
+import { requireUser, userLog } from './_users.js';
 
 export const MAX_EVENTS = 2000;
 /** Stored entries scanned per response (the response holds at most this many events). */
 export const PAGE = 2000;
-const LOG = 'events';
+/** Events one user's log may hold; new events past it come back rejected with "log full". */
+export const LOG_CAP = 300_000;
+/** Per user. */
+export const SYNC_PER_MIN = 30;
+export const SYNC_PER_DAY = 3000;
+/** All users together: a generous ceiling that protects the store's monthly command budget. */
+export const SYNC_GLOBAL_PER_MIN = 120;
+export const SYNC_GLOBAL_PER_DAY = 10_000;
+
+export function syncRules(userId: string, now: number): LimitRule[] {
+  return [
+    ...windowRules('sync', now, SYNC_PER_MIN, SYNC_PER_DAY, `u:${userId}`),
+    { key: `rl:sync:min:${minuteBucket(now)}`, limit: SYNC_GLOBAL_PER_MIN, ttlSec: 120, message: 'The server is busy; sync will try again shortly.' },
+    { key: `rl:sync:day:${utcDay(now)}`, limit: SYNC_GLOBAL_PER_DAY, ttlSec: 2 * 86_400, message: 'The server reached its daily sync limit; sync will try again later.' },
+  ];
+}
 
 const KINDS: EventKind[] = ['review', 'peek', 'seed', 'verify', 'suspend', 'unsuspend', 'reset', 'talk', 'placement', 'mark'];
 const EXERCISES: Exercise[] = ['intro', 'flip', 'cloze', 'listen', 'speak', 'write', 'verify', 'placement', 'talk'];
@@ -97,9 +115,10 @@ export interface SyncOptions {
 }
 
 export async function handleSync(request: Request, store: Store | null, now: number, opts: SyncOptions = {}): Promise<Response> {
-  requireAccess(request);
-  const body = await readJsonLimited(request, BODY_LIMITS.sync);
   if (!store) throw new HttpError('not-configured', 'Sync storage is not set up yet.');
+  const user = await requireUser(request, store, now);
+  const body = await readJsonLimited(request, BODY_LIMITS.sync);
+  const LOG = userLog(user.id);
 
   // 400 only when the body itself is malformed; single bad events are refused one by one.
   if (!isObj(body)) throw new HttpError('bad-request', 'Body must be a SyncRequest object.');
@@ -128,7 +147,7 @@ export async function handleSync(request: Request, store: Store | null, now: num
     events.push(e);
   }
 
-  const rules = windowRules('sync', now, 30, 3000);
+  const rules = syncRules(user.id, now);
   const failed = await store.admit(rules);
   if (failed !== null) throw new HttpError('limit', rules[failed].message);
 
@@ -151,10 +170,12 @@ export async function handleSync(request: Request, store: Store | null, now: num
 
   // Write only when there is something new; the id set makes retries idempotent.
   if (events.length > 0) {
-    await store.appendLog(
+    const { full } = await store.appendLog(
       LOG,
       events.map((e) => ({ id: e.id, value: JSON.stringify(e) })),
+      LOG_CAP,
     );
+    for (const id of full) rejected.push({ id, reason: 'log full' });
   }
 
   const from = cursor.n;

@@ -3,7 +3,7 @@ import 'fake-indexeddb/auto';
 import { State } from 'ts-fsrs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createEngine, DEFAULT_SETTINGS, type EngineImplementation } from './index';
-import { ACCESS_CODE, clock, FakeServer, local, router, uniqueDb } from './testutil';
+import { TOKEN, clock, FakeServer, local, router, uniqueDb } from './testutil';
 import type { SyncResponse } from './types';
 
 const MIN = 60_000;
@@ -23,7 +23,7 @@ async function device(c: ReturnType<typeof clock>, server: FakeServer | null = n
   const engine = createEngine({ fetch: net, dbName: uniqueDb('marks'), now: c.now, autoSync: false, random: () => 0.5 });
   engines.push(engine);
   await engine.init();
-  if (server) await engine.setSettings({ accessCode: ACCESS_CODE });
+  if (server) await engine.setSettings({ token: TOKEN });
   return engine;
 }
 

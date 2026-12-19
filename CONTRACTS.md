@@ -276,3 +276,42 @@ Tokens every screen uses (no raw hex outside the theme blocks): `--bg` canvas ·
 **Big screens.** ≥ 1280 px: a little larger type and controls (about +6 %), wider pages (regular pages ~880 px; Home and Cards ~1120 px). Never zoom the whole page (the word bubble measures positions).
 
 **Cards session on a Mac**: the card is a real card object (white `--card` on the canvas with a 2-card stack peeking below it), larger hanzi, keyboard hints under the card, same width cap so it never stretches.
+
+## 12. Accounts (username + password), daily card goal (Alex's request 2026-12-19)
+
+Alex: "use user and pass, not the access code"; save users in our database and be able to delete them; anyone can sign up (his choice); accounts live in the Upstash Redis we already have (his choice, over Supabase). Also: the daily goal is a number of cards, not minutes (minutes still shown); mouse-wheel scrolling fixed (styles: body must not be a scroll container).
+
+**Server storage** (Upstash, prefix `dd:`):
+
+| Key | Value |
+|---|---|
+| `user:<username>` | JSON `{ id, username, salt, hash, created, admin, ai, lastSeen }`; hash = scrypt(password, 16-byte salt, N 16384, r 8, p 1, 32 bytes), base64url |
+| `userid:<id>` | username (lookup by id) |
+| `users` | SET of usernames (admin list) |
+| `admin` | id of the admin account (set once, `SET NX`) |
+| `sess:<sha256(token)>` | JSON `{ uid, created }`, TTL 180 days, renewed on use (`GETEX … EX`) |
+| `usess:<id>` | SET of that user's session hashes (to end all sessions) |
+| `log:u:<id>`, `ids:u:<id>`, `epoch:u:<id>` | the user's sync log (same format as before; the old shared log was `log:events`) |
+
+Ids: 12 random bytes base64url. Tokens: 32 random bytes base64url, stored only hashed. Usernames: lowercase, `^[a-z0-9_.-]{3,24}$` (input trimmed and lowercased). Passwords: 8–128 characters. Constant-time compares; a login for an unknown username still runs scrypt (no timing hint).
+
+**Endpoints** (Vercel Hobby allows 12 functions; we use 6):
+- `POST /api/auth` `AuthRequest` → `AuthResponse`:
+  - `signup`: 409 `conflict` if taken. With `legacyCode` equal to env `ACCESS_CODE` and no admin yet (`SET NX admin`): the account becomes admin (ai true) and the old shared log is renamed into it (`log:events` → `log:u:<id>`, same for `ids:` and `epoch:`, so cursors stay valid); `migrated` = its length. A wrong or late legacy code is ignored (normal account).
+  - `login`: 401 `unauthorized` "Wrong username or password" (same message for both).
+  - `me`, `logout` (deletes this session), `password` (checks the old one; ends the user's other sessions), `delete-me` (checks the password; deletes everything like the admin delete; the admin can't delete itself: 403).
+- `POST /api/admin` `AdminRequest` → `AdminResponse`, admin only (403 otherwise): `list` (all users, newest first, with `events` = log length), `delete` (record, id map, set member, every session, the three log keys; never the admin itself), `set-ai`, `reset-password` (ends that user's sessions).
+- `/api/status`, `/api/sync`, `/api/speech`, `/api/talk` now take `Authorization: Bearer <token>` (401 without a valid session) and use that user. Sync reads and writes `u:<id>`. Speech and Talk also need `account.ai` (403 `forbidden` "Talk and Speaking are off for this account"); the AI budget and speech limits stay global. Status returns the fresh `account`. `lastSeen` is updated at most once an hour per user.
+
+**Limits** (open sign-up): sign-up 5 per IP per hour and 30 per day overall; at most 100 accounts (429 "Sign-ups are closed for now"); login 20 per IP per 15 min and 10 failed per username per 15 min (429); sync per user (the old global limits become per user, plus a generous global cap); a user's log is capped at 300,000 events (`rejected` reason "log full"). IP = first `x-forwarded-for` entry, else `x-real-ip`.
+
+**Client**:
+- `Settings.token` + `Settings.account` replace the access code; `isSignedIn` = onboarded and (token or offline mode). The sync client and the status/speech/talk calls send the bearer token; a 401 signs the device out of the server (token cleared, local data kept) and the sign-in screen opens with "Your session ended, log in again".
+- Sign-in screen: "Log in" and "Create account" (username, password with show/hide, `autocomplete` username / current-password / new-password); "Continue offline" when the server can't be reached. A device that still has the old access code shows "Create your account: your progress comes with you" and sends it as `legacyCode` on signup.
+- `engine.signIn`: this device's data is kept when its owner is this account, or 'offline', or 'legacy' (old access-code data) and the account is admin; otherwise it is wiped first (it belongs to someone else, and the server has their copy). The owner is a meta value: the user id, 'offline', or 'legacy' (set once, on first start after this update, for a device that has an access code).
+- `engine.signOut`: sync (2 s max), then wipe events, cards, word marks and settings except theme; back to the sign-in screen.
+- Settings → Account: "Signed in as alex · Admin", Change password, Sign out (confirm: "Your progress stays in your account; this device's copy is removed"), Delete my account (not for the admin; asks for the password). Admin only: "Users" → `#/admin`.
+- `#/admin` (not in the nav): users newest first with created, last seen, events, Admin / Talk & Speaking chips; per user: "Allow Talk & Speaking" switch, Reset password, Delete (confirm by typing the username). The admin row has no delete.
+- Accounts without `ai`: Talk and Speaking show "Ask the admin to turn on Talk & Speaking for your account" instead of the key message.
+
+**Daily goal in cards**: `Settings.dailyCards` (default 50; choices 20, 30, 50, 75, 100, 150) replaces "Daily time" in Settings (dailyMinutes stays for the plan, not shown). `fun().cardsToday` = answers today, `fun().minutesToday`. Home's goal ring and the session-end ring show cards (n of goal); minutes appear as text ("8 min today").

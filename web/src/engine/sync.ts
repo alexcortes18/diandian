@@ -1,5 +1,6 @@
 // Sync client: POST /api/sync (push pending local events, pull other devices' events) and
 // GET /api/status. Never throws; offline-safe; backs off on errors (CONTRACTS §2–§4).
+// Both send the session token as `Authorization: Bearer <token>` (§12).
 import { EngineDB, META, type StoredEvent } from './db';
 import { isValidEvent } from './srs';
 import type { AnswerEvent, StatusResponse, SyncRequest, SyncResponse, SyncResult } from './types';
@@ -27,9 +28,17 @@ export interface SyncDeps {
   apiBase: string;
   now(): number;
   deviceId: string;
-  accessCode(): string | null;
+  /** §12 The session token (null = signed out of the server: no server calls). */
+  token(): string | null;
+  /** §12 The server answered 401 for this token (session ended or revoked). */
+  unauthorized?(token: string): void;
   /** Called with pulled events that were new to this device (already stored). */
   receive(events: AnswerEvent[]): void;
+}
+
+/** §12 `Authorization` header for a session token. */
+export function bearer(token: string): { Authorization: string } {
+  return { Authorization: `Bearer ${token}` };
 }
 
 type Failure = NonNullable<SyncResult['error']>;
@@ -41,9 +50,11 @@ export class SyncClient {
   private inFlight: Promise<SyncResult> | null = null;
   private failures = 0;
   private nextAllowed = 0;
-  /** Access code the server rejected (401): automatic syncs stop until the code changes. */
-  private rejectedCode: string | null = null;
+  /** Token the server rejected (401): automatic syncs stop until the token changes. */
+  private rejectedToken: string | null = null;
   private batch = MAX_BATCH;
+  /** Bumped by reset(): a sync started before a wipe must not write into the wiped device. */
+  private gen = 0;
 
   constructor(deps: SyncDeps) {
     this.d = deps;
@@ -70,14 +81,33 @@ export class SyncClient {
   resetBackoff(): void {
     this.failures = 0;
     this.nextAllowed = 0;
-    this.rejectedCode = null;
+    this.rejectedToken = null;
   }
 
-  /** Automatic trigger: respects backoff and a rejected access code. Returns null when skipped. */
+  /**
+   * §12 Forgets everything about the server log (the device's data was wiped): cursor, last result,
+   * backoff. A sync still in flight finishes without writing anything (its result is dropped).
+   */
+  reset(): void {
+    this.gen++;
+    this.cursor = null;
+    this.last = null;
+    this.batch = MAX_BATCH;
+    this.inFlight = null;
+    this.resetBackoff();
+  }
+
+  /** §12 Drops a sync in flight (its result is not stored), keeping the cursor: the token changed. */
+  abort(): void {
+    this.gen++;
+    this.inFlight = null;
+  }
+
+  /** Automatic trigger: respects backoff and a rejected token. Returns null when skipped. */
   auto(): Promise<SyncResult | null> {
     if (this.inFlight) return this.inFlight;
-    const code = this.d.accessCode();
-    if (!code || code === this.rejectedCode) return Promise.resolve(null);
+    const token = this.d.token();
+    if (!token || token === this.rejectedToken) return Promise.resolve(null);
     if (this.d.now() < this.nextAllowed) return Promise.resolve(null);
     if (!isOnline()) return Promise.resolve(null);
     return this.sync();
@@ -86,19 +116,23 @@ export class SyncClient {
   /** Manual sync: runs now (coalesced with one already running). Never throws. */
   sync(): Promise<SyncResult> {
     if (!this.inFlight) {
-      this.inFlight = this.run()
-        .catch((): SyncResult => this.fail('server', 0, 0))
+      const gen = this.gen;
+      const p: Promise<SyncResult> = this.run(gen)
+        .catch((): SyncResult => (gen === this.gen ? this.fail('server', 0, 0) : stale()))
         .finally(() => {
-          this.inFlight = null;
+          if (this.inFlight === p) this.inFlight = null;
         });
+      this.inFlight = p;
     }
     return this.inFlight;
   }
 
-  private async run(): Promise<SyncResult> {
-    const code = this.d.accessCode();
-    if (!code) return this.fail('unauthorized', 0, 0, false);
+  private async run(gen: number): Promise<SyncResult> {
+    const token = this.d.token();
+    if (!token) return this.fail('unauthorized', 0, 0, false);
     if (!isOnline()) return this.fail('offline', 0, 0, false);
+    /** The device was wiped (reset()) while this sync ran: write nothing more. */
+    const gone = () => gen !== this.gen;
 
     let pushed = 0;
     let pulled = 0;
@@ -106,6 +140,7 @@ export class SyncClient {
     let serverTime: number | null = null;
     for (let round = 0; round < MAX_ROUNDS; round++) {
       const pending = await this.d.db.events.where('pending').equals(1).limit(this.batch).toArray();
+      if (gone()) return stale();
       pending.sort((a, b) => a.ts - b.ts || (a.id < b.id ? -1 : 1));
       const body: SyncRequest = {
         deviceId: this.d.deviceId,
@@ -116,15 +151,19 @@ export class SyncClient {
       try {
         res = await this.d.fetch(joinUrl(this.d.apiBase, '/api/sync'), {
           method: 'POST',
-          headers: { 'content-type': 'application/json', 'X-Access-Code': code },
+          headers: { 'content-type': 'application/json', ...bearer(token) },
           body: JSON.stringify(body),
         });
       } catch {
+        if (gone()) return stale();
         return this.fail('offline', pushed, pulled);
       }
+      if (gone()) return stale();
       if (res.status === 401) {
-        this.rejectedCode = code;
-        return this.fail('unauthorized', pushed, pulled, false);
+        this.rejectedToken = token;
+        const r = this.fail('unauthorized', pushed, pulled, false);
+        this.d.unauthorized?.(token);
+        return r;
       }
       if (res.status === 413 && this.batch > 50) {
         this.batch = Math.max(50, Math.floor(this.batch / 2));
@@ -141,8 +180,10 @@ export class SyncClient {
       try {
         data = (await res.json()) as SyncResponse;
       } catch {
+        if (gone()) return stale();
         return this.fail('server', pushed, pulled);
       }
+      if (gone()) return stale();
       if (!data || typeof data.cursor !== 'string' || !Array.isArray(data.events)) {
         return this.fail('server', pushed, pulled);
       }
@@ -155,6 +196,7 @@ export class SyncClient {
         if (resets++ > 0) return this.fail('server', pushed, pulled);
         console.warn('sync: the server store was reset; re-uploading the full local history');
         await this.d.db.events.toCollection().modify({ pending: 1 });
+        if (gone()) return stale();
         this.cursor = null;
         await this.d.db.setMeta(META.cursor, null);
         continue;
@@ -171,12 +213,14 @@ export class SyncClient {
           .where('id')
           .anyOf(pending.map((e) => e.id))
           .modify({ pending: 0 });
+        if (gone()) return stale();
       }
       // Store events that are new to this device.
       const incoming = data.events.filter(isValidEvent);
       let fresh: AnswerEvent[] = [];
       if (incoming.length) {
         const existing = await this.d.db.events.bulkGet(incoming.map((e) => e.id));
+        if (gone()) return stale();
         const seen = new Set<string>();
         fresh = incoming.filter((e, i) => {
           if (existing[i] || seen.has(e.id)) return false;
@@ -185,10 +229,12 @@ export class SyncClient {
         });
         if (fresh.length) {
           await this.d.db.events.bulkPut(fresh.map((e): StoredEvent => ({ ...stripExtra(e), pending: 0 })));
+          if (gone()) return stale();
         }
       }
       this.cursor = data.cursor;
       await this.d.db.setMeta(META.cursor, this.cursor);
+      if (gone()) return stale();
       if (fresh.length) this.d.receive(fresh);
       pushed += pending.length;
       pulled += fresh.length;
@@ -226,6 +272,11 @@ export class SyncClient {
   }
 }
 
+/** Result of a sync the device's wipe overtook: nothing was kept, nothing to report. */
+function stale(): SyncResult {
+  return { ok: false, pushed: 0, pulled: 0, at: null, error: 'unauthorized' };
+}
+
 /** Keeps only AnswerEvent fields (drops anything a server might add). */
 function stripExtra(e: AnswerEvent): AnswerEvent {
   const out: AnswerEvent = { id: e.id, deviceId: e.deviceId, ts: e.ts, cardId: e.cardId, kind: e.kind };
@@ -241,19 +292,16 @@ export type StatusFetch =
   | { ok: true; data: StatusResponse }
   | { ok: false; error: 'offline' | 'unauthorized' | 'server' };
 
-/** GET /api/status with the access code. Never throws. */
+/** GET /api/status with the session token (§12). Never throws. */
 export async function fetchStatus(
   fetchFn: typeof fetch,
   apiBase: string,
-  code: string,
+  token: string,
   timeoutMs = 5_000,
 ): Promise<StatusFetch> {
   if (!isOnline()) return { ok: false, error: 'offline' };
   try {
-    const res = await withTimeout(
-      fetchFn(joinUrl(apiBase, '/api/status'), { headers: { 'X-Access-Code': code } }),
-      timeoutMs,
-    );
+    const res = await withTimeout(fetchFn(joinUrl(apiBase, '/api/status'), { headers: bearer(token) }), timeoutMs);
     if (res.status === 401) return { ok: false, error: 'unauthorized' };
     if (!res.ok) return { ok: false, error: 'server' };
     const data = (await res.json()) as StatusResponse;

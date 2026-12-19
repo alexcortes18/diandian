@@ -27,6 +27,9 @@ export function SummaryScreen() {
   const s = lastSummary();
   if (!data) return <div className="sub" aria-busy="true" />;
   const { plan, progress } = data;
+  const fun = engine.fun();
+  const goal = engine.settings().dailyCards;
+  const cards = fun.cardsToday ?? 0;
   const next = plan.steps.find((x) => x.status === 'now');
   const allDone = !next;
   const step = (id: string) => plan.steps.find((x) => x.id === id);
@@ -43,8 +46,8 @@ export function SummaryScreen() {
       <div style={{ padding: '0 24px' }}>
         <div className="summary-head">
           <h1 className="h1">{allDone ? 'Done for today' : s ? 'Nice work' : 'Today so far'}</h1>
-          <div className="time"><span>Today</span><span><b>{plan.minutesDone}</b> of {plan.minutesPlanned} min</span></div>
-          <ProgressBar value={plan.minutesPlanned ? plan.minutesDone / plan.minutesPlanned : 0} label="Minutes today" />
+          <div className="time"><span>Today · {fun.minutesToday ?? plan.minutesDone} min</span><span><b>{cards}</b> of {goal} cards{goal > 0 && cards >= goal ? ' · goal reached' : ''}</span></div>
+          <ProgressBar value={goal ? cards / goal : 0} label="Cards today" />
         </div>
         <div className="nums">
           {nums.map((x) => <div key={x.l}><b>{x.n}</b><small>{x.l}</small></div>)}

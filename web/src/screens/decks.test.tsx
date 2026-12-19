@@ -148,7 +148,7 @@ describe('Home (#/today)', () => {
     const fun = engine.fun();
     expect(screen.getByLabelText(`${fun.streakDays}-day streak`)).toBeTruthy();
     expect(screen.getByLabelText(`${fun.xpTotal.toLocaleString('en-US')} XP in total`)).toBeTruthy();
-    expect(screen.getByRole('img', { name: /of 60 minutes today/ })).toBeTruthy();
+    expect(screen.getByRole('img', { name: `${fun.cardsToday} of 50 cards today` })).toBeTruthy(); // §12 daily goal in cards
     expect(within(screen.getByRole('list', { name: 'This week' })).getAllByRole('listitem')).toHaveLength(7);
     expect(screen.getByRole('list', { name: 'This week' }).querySelector('[aria-label*="(today)"]')).toBeTruthy();
   });

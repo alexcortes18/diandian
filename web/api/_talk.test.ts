@@ -1,9 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { TalkRequest, TalkResponse } from '../src/engine/types';
-import { callBound, CORRECTION_MAX_TOKENS, handleTalk, REPLY_MAX_TOKENS, reservationFor, type ClaudeCall, type ClaudeResult, type TalkDeps } from './talk';
+import { callBound, CORRECTION_MAX_TOKENS, handleTalk, REPLY_MAX_TOKENS, reservationFor, talkChatKey, type ClaudeCall, type ClaudeResult, type TalkDeps } from './talk';
 import { costMicro, spentKey, type TokenUsage } from './_budget';
 import { MemoryStore } from './_store';
-import { CODE, errorCode, req } from './_testutil';
+import { errorCode, makeUser, req, type TestUser } from './_testutil';
 
 const NOW = Date.UTC(2026, 11, 18, 12);
 const CAP = 2_000_000; // $2 in micro-USD
@@ -26,10 +26,12 @@ const okReply: Behaviour = async (call) =>
     ? { text: '好的！要大杯還是中杯？', usage: { input_tokens: 1000, output_tokens: 50 }, stopReason: 'end_turn' }
     : { text: '{"original":"我要一杯珍珠奶茶，半糖去冰。","better":"我要一杯珍珠奶茶，半糖去冰。","note":""}', usage: { input_tokens: 200, output_tokens: 40 }, stopReason: 'end_turn' };
 
-function setup(behaviour: Behaviour = okReply, over: Partial<TalkDeps> = {}) {
+function setup(behaviour: Behaviour = okReply, over: Partial<TalkDeps> = {}, userOpts: { ai?: boolean } = { ai: true }) {
   const calls: ClaudeCall[] = [];
   let billed = 0;
   const store = new MemoryStore(() => NOW);
+  /** The signed-in learner (Talk & Speaking allowed unless `userOpts.ai` is false). */
+  const user: Promise<TestUser> = makeUser(store, { ...userOpts, now: NOW });
   const deps: TalkDeps = {
     store,
     keys: { resource: 'res', apiKey: 'secret-key', model: 'claude-haiku-5-5' },
@@ -44,25 +46,39 @@ function setup(behaviour: Behaviour = okReply, over: Partial<TalkDeps> = {}) {
     },
     ...over,
   };
-  const run = (b: unknown = body(), d: Partial<TalkDeps> = {}) =>
-    handleTalk(req('/api/talk', { json: b }), { ...deps, ...d }).catch((e: { toResponse?: () => Response }) => {
+  const run = async (b: unknown = body(), d: Partial<TalkDeps> = {}) =>
+    handleTalk(req('/api/talk', { json: b, token: (await user).token }), { ...deps, ...d }).catch((e: { toResponse?: () => Response }) => {
       if (!e.toResponse) throw e;
       return e.toResponse();
     });
-  return { store, deps, calls, run, billed: () => billed };
+  return { store, deps, calls, run, user, billed: () => billed };
 }
 const json = async (r: Response) => (await r.json()) as TalkResponse;
 const spent = (s: MemoryStore) => s.getNumber(spentKey(NOW));
 const httpError = (status: number) => Object.assign(new Error(`http ${status}`), { status });
 
-beforeEach(() => vi.stubEnv('ACCESS_CODE', CODE));
 afterEach(() => vi.unstubAllEnvs());
 
 describe('configuration', () => {
-  it('401 without the code', async () => {
+  it('401 without a session', async () => {
     const { deps } = setup();
-    const res = await handleTalk(req('/api/talk', { json: body(), code: null }), deps).catch((e) => e.toResponse());
+    const res = await handleTalk(req('/api/talk', { json: body(), token: null }), deps).catch((e) => e.toResponse());
     expect(res.status).toBe(401);
+  });
+  it('403 for an account without Talk & Speaking, with no call and no counter moved', async () => {
+    const t = setup(okReply, {}, { ai: false });
+    const res = await t.run();
+    expect(res.status).toBe(403);
+    expect(await errorCode(res)).toBe('forbidden');
+    expect(t.calls).toHaveLength(0);
+    expect(await t.store.getNumber(talkChatKey((await t.user).id, 'chat1'))).toBe(0);
+  });
+  it('the per-chat counter is per user: the same chatId of two users does not add up', async () => {
+    const t = setup();
+    expect((await t.run()).status).toBe(200);
+    const other = await makeUser(t.store, { ai: true, now: NOW });
+    const res = await handleTalk(req('/api/talk', { json: body(), token: other.token }), t.deps);
+    expect((await json(res)).left).toBe(39);
   });
   it('503 without keys or without a store', async () => {
     expect((await setup(okReply, { keys: null }).run()).status).toBe(503);
@@ -278,15 +294,15 @@ describe('runaway client', () => {
 });
 
 describe('refunds and settling', () => {
-  const chatCount = (s: MemoryStore) => s.getNumber('talk:chat:chat1');
+  const chatCount = async (t: { store: MemoryStore; user: Promise<TestUser> }) => t.store.getNumber(talkChatKey((await t.user).id, 'chat1'));
 
   it('402 gives the message counters back (a month-end streak never locks a chat)', async () => {
     const t = setup(okReply, { capMicro: 0 });
     for (let i = 0; i < 45; i++) expect((await t.run(body(), { now: NOW + i * 60_000 })).status).toBe(402);
-    expect(await chatCount(t.store)).toBe(0);
+    expect(await chatCount(t)).toBe(0);
     expect(t.calls).toHaveLength(0);
     expect((await t.run(body(), { capMicro: CAP })).status).toBe(200);
-    expect(await chatCount(t.store)).toBe(1);
+    expect(await chatCount(t)).toBe(1);
   });
 
   it('502 after retries gives the message counters back; the $ counter keeps the possible spend', async () => {
@@ -294,7 +310,7 @@ describe('refunds and settling', () => {
       throw httpError(500);
     });
     expect((await t.run()).status).toBe(502);
-    expect(await chatCount(t.store)).toBe(0);
+    expect(await chatCount(t)).toBe(0);
     expect(await spent(t.store)).toBeGreaterThan(0);
   });
 
@@ -306,7 +322,7 @@ describe('refunds and settling', () => {
     });
     await expect(t.run()).rejects.toThrow('bad resource'); // `handle` turns this into a 502
     expect(await spent(t.store)).toBe(0);
-    expect(await chatCount(t.store)).toBe(0);
+    expect(await chatCount(t)).toBe(0);
   });
 
   it('missing or non-finite usage settles at the reserved worst case, never NaN', async () => {

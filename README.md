@@ -4,7 +4,7 @@
 
 Anki's spaced repetition decides *what* to study each day. Duolingo-style game design makes it *fun* to come back every day. Everything is tuned for one learner: Traditional characters, Taiwan pronunciation and vocabulary, and pinyin with tone colors (zhuyin optional). It's a web app (PWA) that I install on my Mac and iPhone. It works offline and syncs between the two.
 
-> Personal project, built for one user and still changing often. The live app needs an access code for the parts that run on the server (sync, speech, chat).
+> Personal project, still changing often. You log in with a username and password; each account has its own progress, synced across your devices.
 
 ## What it does
 
@@ -16,7 +16,8 @@ Anki's spaced repetition decides *what* to study each day. Duolingo-style game d
 | **Reading help that fades** | Pinyin shows only on words you don't know yet, and disappears as each word sticks. Hover or tap any word or character to see its pinyin and meaning, and mark it **Know** (green) or **Don't know** (red). Red words go into your cards. |
 | **Level** | A CEFR estimate (A1–C2) for each skill (listening, reading, speaking, writing) from short adaptive tests modelled on TOCFL and HSK. Retake any skill whenever you like. |
 | **Speaking & Talk** | Optional. Pronunciation and tone scoring (Azure Speech) and role-play conversations (Claude). Both are off unless their keys are set, with hard spending caps on the server. |
-| **Local-first** | All learning data lives on the device (IndexedDB) as an append-only log of answers. A small sync function merges the Mac and the iPhone. |
+| **Accounts** | Username + password (scrypt-hashed). Anyone can sign up; each account's progress is separate. An admin page lists users, resets passwords, deletes users with their data, and decides who may use Talk and Speaking (the paid keys). |
+| **Local-first** | All learning data lives on the device (IndexedDB) as an append-only log of answers. A small sync function merges your devices through your account. |
 
 ## How it's built
 
@@ -24,7 +25,7 @@ Anki's spaced repetition decides *what* to study each day. Duolingo-style game d
 |---|---|
 | App | Vite + React 18 + TypeScript, installable PWA (service worker, auto-update) |
 | Learning engine | [`ts-fsrs`](https://github.com/open-spaced-repetition/ts-fsrs) (FSRS-6, 90 % target retention); event log replayed in order, so every device computes the same state |
-| Server | Vercel functions in `web/api/` (sync, status, speech, talk), Upstash Redis for the sync log |
+| Server | Vercel functions in `web/api/` (auth, admin, sync, status, speech, talk), Upstash Redis for accounts, sessions and the sync logs |
 | Content | A Python build (`content/build.py`, run with `uv`) that turns the word lists and open dictionaries into a JSON content pack plus audio |
 | Tests | Vitest (engine, screens, API), plus attack-style review tests in `web/review/` |
 
@@ -61,7 +62,7 @@ In `web/`:
 
 `npm run deploy` deploys straight from this Mac with the Vercel CLI, sending one archive. That way the locally built content pack goes along with the app, and it stays under the free plan's 5,000 file uploads a day. For the same reason, pushing to GitHub does **not** deploy.
 
-Secrets (access code, Upstash, Azure keys) live only in Vercel's encrypted environment variables, never in the code.
+Secrets (Upstash, Azure keys) live only in Vercel's encrypted environment variables, never in the code. Passwords are stored only as scrypt hashes, and session tokens only as SHA-256 hashes.
 
 ## Run your own copy
 
@@ -71,14 +72,14 @@ Secrets (access code, Upstash, Azure keys) live only in Vercel's encrypted envir
 
 | Setting | What it turns on | Needed? |
 |---|---|---|
-| `ACCESS_CODE` | the code you type once per device | yes |
-| `KV_REST_API_URL`, `KV_REST_API_TOKEN` | sync between devices (Upstash Redis; Vercel's Upstash integration adds them) | for sync |
+| `KV_REST_API_URL`, `KV_REST_API_TOKEN` | accounts and sync (Upstash Redis; Vercel's Upstash integration adds them) | yes |
+| `ACCESS_CODE` | a one-time code to become the admin: open `https://<your-app>/#/welcome?admin-code=<ACCESS_CODE>` and create your account | for the admin |
 | `AZURE_SPEECH_KEY`, `AZURE_SPEECH_REGION` | Speaking: pronunciation and tone scoring (the free F0 tier is enough) | optional |
 | `AZURE_FOUNDRY_RESOURCE`, `AZURE_FOUNDRY_API_KEY`, `AZURE_FOUNDRY_MODEL`, `AI_ENABLED=true` | Talk: role-play chat with Claude | optional |
 
 Add them in Vercel (Settings → Environment Variables, or `npx vercel env add NAME`). For the server functions on your machine, copy the example to `web/.env.local` and run `npx vercel dev`. Every `.env*` file except the example is git-ignored, so your keys never end up in the repo.
 
-A missing setting only turns off its own feature; the app still works offline. Spending has hard limits on the server:
+A missing setting only turns off its own feature; the app still works offline. Sign-ups are rate-limited and capped at 100 accounts. Spending has hard limits on the server:
 - Talk is capped by `AI_CAP_USD`: $2 a month by default, $5 at most.
 - Speaking is capped at 20 minutes a day and 4.5 hours a month, to stay inside Azure's free tier.
 

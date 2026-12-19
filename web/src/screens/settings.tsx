@@ -1,11 +1,12 @@
-// 15 Settings: account (sign in / out), appearance (theme), study goal, reading support, audio, writing, AI guardrails,
-// level test, sync, install, version.
+// 15 Settings: account (§12: signed in as, change password, sign out, delete; admin → Users), appearance (theme),
+// study goal (daily cards), reading support, audio, writing, AI guardrails, level test, sync, install, version.
 import { useState, type ReactNode } from 'react';
 import pkg from '../../package.json';
 import type { ReadingMode, Theme } from '../engine/types';
 import { THEMES } from '../engine/types';
-import { signOut } from '../ui/auth';
-import { Confirm, ProgressBar, Segmented, Switch, TopBar, useToast } from '../ui/components';
+import { authCall, leaveOffline, passwordProblem, signOut } from '../ui/auth';
+import { FormDialog, PasswordInput, Field } from '../ui/fields';
+import { ProgressBar, Segmented, Switch, TopBar, useToast } from '../ui/components';
 import { useEngine, useEngineVersion, useSettings } from '../ui/engine-context';
 import { beep, setSoundsOn, soundsOn } from '../ui/fun';
 import { Icon } from '../ui/icons';
@@ -14,8 +15,12 @@ import { bandText, SKILL_NAME } from '../engine/cefr';
 import { SKILL_ORDER } from './level';
 import { useMedia, MAC } from '../ui/media';
 import { navigate } from '../ui/router';
-import { useApiStatus } from '../ui/status';
+import { useApiStatus, type ApiStatus } from '../ui/status';
 import { THEME_LABEL } from '../ui/theme';
+import './account.css';
+
+/** Daily goal choices (§12), in cards answered per day. */
+export const DAILY_CARDS = [20, 30, 50, 75, 100, 150];
 
 function Select<T extends number>({ label, value, options, unit, onChange }: { label: string; value: T; options: T[]; unit?: string; onChange: (v: T) => void }) {
   return (
@@ -48,9 +53,8 @@ export function SettingsScreen() {
   const set = (p: Parameters<typeof engine.setSettings>[0]) => void engine.setSettings(p);
 
   // account
-  const api = useApiStatus(s.accessCode);
+  const api = useApiStatus(s.token);
   const status = api.result;
-  const [confirmOut, setConfirmOut] = useState(false);
 
   // sync
   const [syncing, setSyncing] = useState(false);
@@ -59,7 +63,7 @@ export function SettingsScreen() {
     setSyncing(true);
     const r = await engine.sync();
     setSyncing(false);
-    show(r.ok ? `Synced · ${r.pushed} sent, ${r.pulled} received` : r.error === 'offline' ? "You're offline" : r.error === 'unauthorized' ? 'Sign in first' : r.error === 'not-configured' ? 'Sync is not set up on the server yet' : 'Sync failed, will retry');
+    show(r.ok ? `Synced · ${r.pushed} sent, ${r.pulled} received` : r.error === 'offline' ? "You're offline" : r.error === 'unauthorized' ? 'Log in first' : r.error === 'not-configured' ? 'Sync is not set up on the server yet' : 'Sync failed, will retry');
   };
 
   const data = status?.ok ? status.data : null;
@@ -74,26 +78,7 @@ export function SettingsScreen() {
       <TopBar title="Settings" fallback="#/today" back={mac ? 'none' : 'back'} right={<span className="spacer" />} />
 
       <Group label="Account">
-        {s.accessCode ? (
-          <div className="r">
-            <span>Signed in
-              <span className="sub-note">
-                {api.loading ? 'Checking…'
-                  : !status ? 'Code saved on this device'
-                  : status.ok ? <>Sync {status.data.configured.sync ? '✓' : '–'} · Speech {status.data.configured.speech ? '✓' : 'needs key'} · Talk {status.data.configured.talk ? '✓' : 'needs key'}</>
-                  : status.status === 0 ? 'Offline · will check again later'
-                  : status.error.code === 'unauthorized' ? <span className="bad-text">This code no longer works. Sign out, then sign in again.</span>
-                  : "Can't reach the server right now"}
-              </span>
-            </span>
-            <button type="button" className="text-btn press" onClick={() => setConfirmOut(true)}>Sign out</button>
-          </div>
-        ) : (
-          <div className="r">
-            <span>Not signed in<span className="sub-note">Sync, speaking scores and Talk need your access code.</span></span>
-            <button type="button" className="text-btn accent press" onClick={() => void signOut(engine)}>Sign in</button>
-          </div>
-        )}
+        <AccountRows api={api} toast={show} />
       </Group>
 
       <Group label="Appearance">
@@ -105,7 +90,8 @@ export function SettingsScreen() {
           <input className="name-in" defaultValue={s.name ?? ''} placeholder="Optional" aria-label="Your name" maxLength={40}
             autoComplete="given-name" onBlur={(e) => void set({ name: e.target.value })} onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()} />
         </label>
-        <Select label="Daily time" value={s.dailyMinutes} unit="min" options={[15, 20, 30, 45, 60, 90, 120]} onChange={(v) => set({ dailyMinutes: v })} />
+        <Select label="Daily goal" value={s.dailyCards} unit="cards"
+          options={DAILY_CARDS.includes(s.dailyCards) ? DAILY_CARDS : [...DAILY_CARDS, s.dailyCards].sort((a, b) => a - b)} onChange={(v) => set({ dailyCards: v })} />
         <Select label="New words per day" value={s.newPerDay} options={[0, 5, 10, 15, 20, 25, 30, 40]} onChange={(v) => set({ newPerDay: v })} />
       </Group>
 
@@ -141,7 +127,7 @@ export function SettingsScreen() {
         <div className="bud">
           <div className="l">Monthly budget<span>${(budget?.capUsd ?? 2).toFixed(2)}</span></div>
           <ProgressBar value={budget ? budget.spentUsd / budget.capUsd : 0} label="Budget used" />
-          <small>{budget ? `$${budget.spentUsd.toFixed(2)} used this month${budget.blocked ? ' · Talk is paused until next month' : budget.warn ? ' · over 80%' : ''}` : s.accessCode ? 'Shown once the server answers' : 'Shown once you sign in'}</small>
+          <small>{budget ? `$${budget.spentUsd.toFixed(2)} used this month${budget.blocked ? ' · Talk is paused until next month' : budget.warn ? ' · over 80%' : ''}` : s.token ? 'Shown once the server answers' : 'Shown once you log in'}</small>
         </div>
         <div className="r">Max messages per chat<span className="v">40</span></div>
       </Group>
@@ -164,7 +150,7 @@ export function SettingsScreen() {
       <Group label="Sync">
         <div className="r">
           <span>{last?.at ? `Last synced ${timeAgo(last.at)}` : 'Not synced yet'}
-            {last && !last.ok && <span className="sub-note">{last.error === 'offline' ? 'Offline' : last.error === 'unauthorized' ? 'Needs you to sign in' : last.error === 'not-configured' ? 'Not set up on the server yet' : 'Last try failed'}</span>}
+            {last && !last.ok && <span className="sub-note">{last.error === 'offline' ? 'Offline' : last.error === 'unauthorized' ? 'Needs you to log in' : last.error === 'not-configured' ? 'Not set up on the server yet' : 'Last try failed'}</span>}
           </span>
           <button type="button" className="text-btn accent press" onClick={() => void syncNow()} disabled={syncing} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <Icon name="sync" size={16} />{syncing ? 'Syncing…' : 'Sync now'}
@@ -186,10 +172,6 @@ export function SettingsScreen() {
         <div className="r">Content<span className="v num">{engine.manifest.version} · {engine.manifest.counts.words.toLocaleString('en-US')} words</span></div>
       </Group>
       {toast}
-      {confirmOut && (
-        <Confirm title="Sign out on this device?" body="The access code is forgotten here. Your answers stay on this device and sync again after you sign back in."
-          confirm="Sign out" onConfirm={() => { setConfirmOut(false); void signOut(engine); }} onCancel={() => setConfirmOut(false)} />
-      )}
     </section>
   );
 }
@@ -228,5 +210,158 @@ function SoundsRow() {
     <div className="r"><span>Sounds<span className="sub-note">Soft ticks in Cards · this device only</span></span>
       <Switch label="Sounds" checked={on} onChange={(v) => { setSoundsOn(v); setOn(v); if (v) beep('ok'); }} />
     </div>
+  );
+}
+
+/* ───────────── Account (§12) ───────────── */
+
+type AccountDialog = null | 'out' | 'password' | 'delete';
+
+/** Signed in as … (Admin) · Users (admin) · Change password · Sign out · Delete my account (not for the admin).
+ *  Offline mode: "Not signed in" with Log in. */
+function AccountRows({ api, toast }: { api: ApiStatus; toast: (msg: string) => void }) {
+  const engine = useEngine();
+  const s = useSettings();
+  const [dialog, setDialog] = useState<AccountDialog>(null);
+  const acc = s.account;
+  const status = api.result;
+
+  if (!s.token || !acc) {
+    return (
+      <div className="r">
+        <span>Not signed in
+          <span className="sub-note">{acc ? `Log in as ${acc.username} to sync again. Your answers stay on this device.` : 'Sync, speaking scores and Talk need an account.'}</span>
+        </span>
+        <button type="button" className="text-btn accent press" onClick={() => void leaveOffline(engine)}>Log in</button>
+      </div>
+    );
+  }
+
+  const fresh = status?.ok ? status.data.account : acc;
+  const line = api.loading ? 'Checking…'
+    : !status ? 'Saved on this device'
+    : status.ok ? (
+      <>Sync {status.data.configured.sync ? '✓' : '–'}
+        {' · '}{fresh.ai
+          ? <>Speech {status.data.configured.speech ? '✓' : 'needs key'} · Talk {status.data.configured.talk ? '✓' : 'needs key'}</>
+          : <>Talk &amp; Speaking off · ask the admin</>}
+      </>)
+    : status.status === 0 ? 'Offline · will check again later'
+    : "Can't reach the server right now";
+
+  return (
+    <>
+      <div className="r acct">
+        <span className="acct-av" aria-hidden="true">{[...acc.username][0]?.toUpperCase()}</span>
+        <span className="acct-t">
+          <span className="acct-who"><span>Signed in as <b>{acc.username}</b></span>{acc.admin && <span className="chip-mini admin">Admin</span>}</span>
+          <span className="sub-note">{line}</span>
+        </span>
+      </div>
+      {acc.admin && (
+        <button type="button" className="r press acct-row" onClick={() => navigate('#/admin')}>
+          <span className="acct-ic"><Icon name="users" size={19} /></span>
+          <span className="acct-l">Users<span className="sub-note">Accounts and Talk &amp; Speaking</span></span>
+          <span className="v"><Icon name="chevron" size={16} /></span>
+        </button>
+      )}
+      <button type="button" className="r press acct-row" onClick={() => setDialog('password')}>
+        <span className="acct-ic"><Icon name="key" size={19} /></span>
+        <span className="acct-l">Change password</span>
+        <span className="v"><Icon name="chevron" size={16} /></span>
+      </button>
+      <button type="button" className="r press acct-row" onClick={() => setDialog('out')}>
+        <span className="acct-ic"><Icon name="logout" size={19} /></span>
+        <span className="acct-l">Sign out</span>
+      </button>
+      {!acc.admin && (
+        <button type="button" className="r press acct-row danger" onClick={() => setDialog('delete')}>
+          <span className="acct-ic"><Icon name="trash" size={19} /></span>
+          <span className="acct-l">Delete my account</span>
+        </button>
+      )}
+      {dialog === 'out' && <SignOutDialog onClose={() => setDialog(null)} />}
+      {dialog === 'password' && <PasswordDialog username={acc.username} onClose={(done) => { setDialog(null); if (done) toast('Password changed · other devices were signed out'); }} />}
+      {dialog === 'delete' && <DeleteMeDialog username={acc.username} onClose={() => setDialog(null)} />}
+    </>
+  );
+}
+
+function SignOutDialog({ onClose }: { onClose: () => void }) {
+  const engine = useEngine();
+  const [busy, setBusy] = useState(false);
+  return (
+    <FormDialog id="out" title="Sign out on this device?" confirm={busy ? 'Signing out…' : 'Sign out'} busy={busy}
+      body="Your progress stays in your account; this device's copy is removed."
+      onCancel={onClose} onSubmit={async () => { setBusy(true); await signOut(engine); }} />
+  );
+}
+
+function PasswordDialog({ username, onClose }: { username: string; onClose: (done: boolean) => void }) {
+  const engine = useEngine();
+  const [oldPw, setOld] = useState('');
+  const [newPw, setNew] = useState('');
+  const [tried, setTried] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const oldProblem = oldPw ? null : 'Enter your current password.';
+  const newProblem = passwordProblem(newPw) ?? (newPw && newPw === oldPw ? 'Choose a different password.' : null);
+  const submit = async () => {
+    setTried(true);
+    if (oldProblem || newProblem) return;
+    setBusy(true); setErr(null);
+    const r = await authCall({ action: 'password', oldPassword: oldPw, newPassword: newPw }, engine.settings().token);
+    setBusy(false);
+    if (r.ok) { onClose(true); return; }
+    // §12: a wrong current password is 403 "Wrong password."; 401 means the session itself ended.
+    setErr(r.error === 'forbidden' ? 'That current password isn’t right.'
+      : r.error === 'unauthorized' ? 'Your session ended. Sign out and log in again.'
+      : r.error === 'limit' ? 'Too many tries, wait a few minutes.'
+      : r.error === 'unreachable' ? 'Can’t reach the server. Try again when you’re online.'
+      : r.message || 'Couldn’t change it. Try again.');
+  };
+  return (
+    <FormDialog id="pw" title="Change password" confirm={busy ? 'Saving…' : 'Change password'} busy={busy} error={err}
+      body="Other devices are signed out; this one stays signed in." onCancel={() => onClose(false)} onSubmit={() => void submit()}>
+      <input type="text" name="username" autoComplete="username" value={username} readOnly hidden />
+      <Field id="pw-old" label="Current password" error={tried ? oldProblem : null}>
+        <PasswordInput id="pw-old" autoComplete="current-password" value={oldPw} disabled={busy} bad={tried && !!oldProblem}
+          onChange={(e) => { setOld(e.target.value); setErr(null); }} />
+      </Field>
+      <Field id="pw-new" label="New password" error={tried ? newProblem : null} hint="At least 8 characters">
+        <PasswordInput id="pw-new" autoComplete="new-password" value={newPw} disabled={busy} bad={tried && !!newProblem}
+          onChange={(e) => { setNew(e.target.value); setErr(null); }} />
+      </Field>
+    </FormDialog>
+  );
+}
+
+function DeleteMeDialog({ username, onClose }: { username: string; onClose: () => void }) {
+  const engine = useEngine();
+  const [pw, setPw] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const submit = async () => {
+    if (!pw) { setErr('Enter your password to confirm.'); return; }
+    setBusy(true); setErr(null);
+    const r = await authCall({ action: 'delete-me', password: pw }, engine.settings().token);
+    if (r.ok) { await signOut(engine, { skipLogout: true }); return; }
+    setBusy(false);
+    setErr(r.error === 'forbidden' ? (/admin/i.test(r.message ?? '') ? 'The admin account can’t be deleted.' : 'That password isn’t right.')
+      : r.error === 'unauthorized' ? 'Your session ended. Sign out and log in again.'
+      : r.error === 'limit' ? 'Too many tries, wait a few minutes.'
+      : r.error === 'unreachable' ? 'Can’t reach the server. Try again when you’re online.'
+      : r.message || 'Couldn’t delete it. Try again.');
+  };
+  return (
+    <FormDialog id="del" title="Delete your account?" danger confirm={busy ? 'Deleting…' : 'Delete account'} busy={busy} error={err}
+      body={<>This removes <strong>{username}</strong> and all its progress from the server and this device, for good.</>}
+      onCancel={onClose} onSubmit={() => void submit()}>
+      <input type="text" name="username" autoComplete="username" value={username} readOnly hidden />
+      <Field id="del-pw" label="Your password">
+        <PasswordInput id="del-pw" autoComplete="current-password" value={pw} disabled={busy} bad={!!err && !pw}
+          onChange={(e) => { setPw(e.target.value); setErr(null); }} />
+      </Field>
+    </FormDialog>
   );
 }

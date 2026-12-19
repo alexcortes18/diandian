@@ -18,7 +18,7 @@ import {
 import { createEngine, type EngineImplementation } from './index';
 import { isUnlocked, meaningText, type Core } from './session';
 import { outcomeGrade, type CardRec, type SrsState } from './srs';
-import { ACCESS_CODE, clock, ev, FakeServer, local, packFetch, router, syntheticPack, uniqueDb } from './testutil';
+import { TOKEN, clock, ev, FakeServer, local, packFetch, router, syntheticPack, uniqueDb } from './testutil';
 import type { Card, CardId, CardType, CharInfo, LevelIndex, Manifest, Outcome, Tone, Word } from './types';
 
 const DAY = 86_400_000;
@@ -126,7 +126,7 @@ async function makeEngine(o: { start?: number; server?: FakeServer | null; conte
   });
   engines.push(engine);
   await engine.init();
-  if (server) await engine.setSettings({ accessCode: ACCESS_CODE });
+  if (server) await engine.setSettings({ token: TOKEN });
   return { engine, clock: c, server };
 }
 

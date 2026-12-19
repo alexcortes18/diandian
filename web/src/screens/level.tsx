@@ -9,7 +9,7 @@ import { useEngine, useEngineQuery, useSettings } from '../ui/engine-context';
 import { shortDate } from '../ui/format';
 import { Icon } from '../ui/icons';
 import { navigate, placementHash } from '../ui/router';
-import { useApiStatus } from '../ui/status';
+import { aiOff, useApiStatus } from '../ui/status';
 
 export const SKILL_ORDER: Skill[] = ['listening', 'reading', 'speaking', 'writing'];
 const WHAT: Record<Skill, string> = {
@@ -79,8 +79,8 @@ export function Sparkline({ points }: { points: { at: string; band: SkillBand }[
   );
 }
 
-function SkillCard({ skill, band, past, speech, onRetest }: {
-  skill: Skill; band?: SkillBand; past: { at: string; band: SkillBand }[]; speech: boolean; onRetest: () => void;
+function SkillCard({ skill, band, past, speech, noAi, onRetest }: {
+  skill: Skill; band?: SkillBand; past: { at: string; band: SkillBand }[]; speech: boolean; noAi?: boolean; onRetest: () => void;
 }) {
   const needsKey = skill === 'speaking' && !speech;
   return (
@@ -101,7 +101,7 @@ function SkillCard({ skill, band, past, speech, onRetest }: {
         <div className="lv-band"><span className="big faint">—</span><span className="tocfl">Not tested yet</span></div>
       )}
       <CefrLadder band={band} />
-      {needsKey && <p className="lv-note">Needs the speech key — self-rated for now.</p>}
+      {needsKey && <p className="lv-note">{noAi ? 'Ask the admin to turn on Talk & Speaking for your account — self-rated for now.' : 'Needs the speech key — self-rated for now.'}</p>}
       <div className="lv-foot">
         {past.length >= 2
           ? <span className="lv-hist"><Sparkline points={past} /><small>{past.length} tests</small></span>
@@ -115,7 +115,9 @@ function SkillCard({ skill, band, past, speech, onRetest }: {
 export function LevelScreen() {
   const engine = useEngine();
   const settings = useSettings(); // re-render on engine changes
-  const { speech } = useApiStatus(settings.accessCode);
+  const api = useApiStatus(settings.token);
+  const noAi = aiOff(settings, api);
+  const speech = api.speech && !noAi;
   const prog = useEngineQuery((e) => e.progress());
   const [confirm, setConfirm] = useState<Skill[] | null>(null);
   const levels = engine.skillLevels();
@@ -164,7 +166,7 @@ export function LevelScreen() {
       {!tested && <div className="sec-label">Or test one skill · about 5 min each</div>}
       <div className="lv-grid">
         {SKILL_ORDER.map((s) => (
-          <SkillCard key={s} skill={s} band={levels[s]} past={history(all, s)} speech={speech} onRetest={() => start([s])} />
+          <SkillCard key={s} skill={s} band={levels[s]} past={history(all, s)} speech={speech} noAi={noAi} onRetest={() => start([s])} />
         ))}
       </div>
 

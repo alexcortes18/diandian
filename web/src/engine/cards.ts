@@ -739,6 +739,9 @@ export function funStats(core: Pick<Core, 'srs' | 'now'>): FunStats {
     xpTotal: core.srs.xpTotal,
     streakDays: streak,
     bestComboToday: today?.bestCombo ?? 0,
+    // §12 The daily goal counts answers (the plan's day stat); minutes as in plan.minutesDone.
+    cardsToday: today?.answers ?? 0,
+    minutesToday: Math.round((today?.ms ?? 0) / 60_000),
   };
 }
 

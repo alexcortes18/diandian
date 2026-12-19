@@ -2,14 +2,15 @@
 // one gentle correction line). Replies are read with the device voice; the mic transcribes with /api/speech.
 import { useEffect, useRef, useState } from 'react';
 import { SCENARIOS } from '../../api/_scenarios';
-import type { Recording, Scenario, TalkResponse } from '../engine/types';
+import type { Recording, Scenario, Settings, TalkResponse } from '../engine/types';
 import { LEVEL_NAMES } from '../engine/types';
 import { Pill } from '../ui/components';
 import { useEngine, useSettings } from '../ui/engine-context';
 import { Icon } from '../ui/icons';
 import { goBack, navigate } from '../ui/router';
 import { Ruby, useTokenizer } from '../ui/ruby';
-import { useApiStatus, type ApiStatus } from '../ui/status';
+import { endSession } from '../ui/auth';
+import { AI_OFF, aiOff, useApiStatus, type ApiStatus } from '../ui/status';
 import { canRecord, speakText, startRecording, stopAudio, talk, transcribe } from '../ui/voice';
 
 export function TalkScreen({ scenario }: { scenario?: string }) {
@@ -17,12 +18,14 @@ export function TalkScreen({ scenario }: { scenario?: string }) {
   return sc ? <Chat scenario={sc} /> : <ScenarioList />;
 }
 
-function blocker(aiEnabled: boolean, code: string | null, api: ApiStatus): string | null {
-  if (!aiEnabled) return 'AI is off. Turn on AI conversation in Settings to talk.';
-  if (!code) return 'Talk needs the AI key. Add your access code in Settings.';
+function blocker(s: Settings, api: ApiStatus): string | null {
+  if (!s.aiEnabled) return 'AI is off. Turn on AI conversation in Settings to talk.';
+  if (!s.token) return 'Talk needs an account. Log in from Settings.';
+  if (aiOff(s, api)) return AI_OFF;
   if (api.loading) return null;
   const r = api.result;
-  if (r && !r.ok && r.status === 401) return "Your access code didn't work. Check it in Settings.";
+  if (r && !r.ok && r.status === 401) return 'Your session ended. Log in again.';
+  if (r && !r.ok && r.status === 403) return AI_OFF;
   if (r?.ok && !r.data.configured.talk) return 'Talk needs the AI key. It is not set up on the server yet.';
   if (r?.ok && r.data.budget?.blocked) return "This month's AI budget is used up. Talk is back next month.";
   return null;
@@ -30,8 +33,8 @@ function blocker(aiEnabled: boolean, code: string | null, api: ApiStatus): strin
 
 function ScenarioList() {
   const s = useSettings();
-  const api = useApiStatus(s.accessCode);
-  const block = blocker(s.aiEnabled, s.accessCode, api);
+  const api = useApiStatus(s.token);
+  const block = blocker(s, api);
   const offline = api.result && !api.result.ok && api.result.status === 0;
   return (
     <div className="page">
@@ -59,7 +62,7 @@ interface Msg { role: 'user' | 'assistant'; text: string; fix?: TalkResponse['co
 
 function Chat({ scenario }: { scenario: Scenario }) {
   const s = useSettings();
-  const api = useApiStatus(s.accessCode);
+  const api = useApiStatus(s.token);
   const tokenize = useTokenizer();
   const [msgs, setMsgs] = useState<Msg[]>([{ role: 'assistant', text: scenario.opening }]);
   const [text, setText] = useState('');
@@ -83,7 +86,7 @@ function Chat({ scenario }: { scenario: Scenario }) {
     void engine.recordTalk({ chatId: chatId.current, scenario: scenario.key, messages: learnerSent.current, ms: Date.now() - started.current }).catch(() => undefined);
   };
   const list = useRef<HTMLDivElement>(null);
-  const block = blocker(s.aiEnabled, s.accessCode, api);
+  const block = blocker(s, api);
 
   useEffect(() => { list.current?.scrollTo({ top: list.current.scrollHeight, behavior: 'smooth' }); }, [msgs.length, sending, err]);
   useEffect(() => () => {
@@ -102,7 +105,7 @@ function Chat({ scenario }: { scenario: Scenario }) {
     const r = await talk({
       chatId: chatId.current, scenario: scenario.key, level: scenario.level, targets: scenario.words.slice(0, 10),
       messages: history.map((m) => ({ role: m.role, text: m.text })),
-    }, s.accessCode!);
+    }, s.token!);
     setSending(false);
     if (r.ok) {
       setMsgs((m) => {
@@ -118,7 +121,8 @@ function Chat({ scenario }: { scenario: Scenario }) {
       const c = r.error.code;
       setErr(r.status === 0 ? "You're offline. Your message wasn't sent." : c === 'not-configured' ? 'Talk needs the AI key.'
         : c === 'budget-reached' ? "This month's AI budget is used up." : c === 'limit' ? 'Message limit reached. Start a new chat later.'
-        : c === 'unauthorized' ? "Your access code didn't work." : 'The AI could not answer. Try again.');
+        : c === 'forbidden' ? AI_OFF : c === 'unauthorized' ? 'Your session ended. Log in again.' : 'The AI could not answer. Try again.');
+      if (c === 'unauthorized') void endSession(engine);
       setMsgs((m) => m.slice(0, -1));
       setText(t);
     }
@@ -131,10 +135,12 @@ function Chat({ scenario }: { scenario: Scenario }) {
       if (!r) return;
       setRec('busy');
       const out = await r.stop();
-      const res = await transcribe(out.wav, s.accessCode!);
+      const res = await transcribe(out.wav, s.token!);
       setRec('idle');
       if (res.ok && res.data.text.trim()) setText((t) => (t ? `${t} ${res.data.text}` : res.data.text));
-      else setErr(res.ok ? "I didn't catch that. Try again or type." : res.error.code === 'not-configured' ? 'Speaking to Talk needs the speech key. You can type instead.' : "Couldn't transcribe. You can type instead.");
+      else setErr(res.ok ? "I didn't catch that. Try again or type." : res.error.code === 'not-configured' ? 'Speaking to Talk needs the speech key. You can type instead.'
+        : res.error.code === 'forbidden' ? AI_OFF : "Couldn't transcribe. You can type instead.");
+      if (!res.ok && res.status === 401) void endSession(engine);
       return;
     }
     if (!canRecord()) { setErr("Recording isn't available here. You can type."); return; }

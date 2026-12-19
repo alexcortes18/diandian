@@ -2,7 +2,7 @@ import 'fake-indexeddb/auto';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createEngine, type EngineImplementation } from './index';
 import { isUnlocked, meaningText, newWordBudget, type Core } from './session';
-import { clock, ev, FakeServer, local, packFetch, router, syntheticPack, uniqueDb, ACCESS_CODE } from './testutil';
+import { clock, ev, FakeServer, local, packFetch, router, syntheticPack, uniqueDb, TOKEN } from './testutil';
 import type { AnswerEvent, Card, CardId, CardType } from './types';
 
 const DAY = 86_400_000;
@@ -35,7 +35,7 @@ async function makeEngine(
   });
   engines.push(engine);
   await engine.init();
-  if (o.code !== null) await engine.setSettings({ accessCode: o.code ?? ACCESS_CODE });
+  if (o.code !== null) await engine.setSettings({ token: o.code ?? TOKEN });
   return { engine, clock: c, server };
 }
 
@@ -361,17 +361,17 @@ describe('today plan', () => {
     expect(plan.minutesPlanned).toBe(60);
     expect(step('review')).toMatchObject({ minutes: 20, status: 'done', available: true });
     expect(step('new')).toMatchObject({ minutes: 15, total: 15, status: 'now' }); // fixture has 15 words
-    expect(step('speaking')).toMatchObject({ available: false, note: 'Needs access code' });
-    expect(step('talk')).toMatchObject({ available: false, note: 'Needs access code' });
+    expect(step('speaking')).toMatchObject({ available: false, note: 'Needs sign-in' });
+    expect(step('talk')).toMatchObject({ available: false, note: 'Needs sign-in' });
 
-    await engine.setSettings({ accessCode: ACCESS_CODE });
+    await engine.setSettings({ token: TOKEN });
     plan = await engine.today();
     expect(step('speaking')).toMatchObject({ available: false, note: 'Needs speech key' });
     expect(step('talk')).toMatchObject({ available: false, note: 'Needs AI key' });
 
     server.configured = { sync: true, speech: true, talk: true };
-    await engine.setSettings({ accessCode: null });
-    await engine.setSettings({ accessCode: ACCESS_CODE });
+    await engine.setSettings({ token: null });
+    await engine.setSettings({ token: TOKEN });
     plan = await engine.today();
     expect(step('speaking').available).toBe(true);
     expect(step('talk').available).toBe(true);

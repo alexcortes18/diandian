@@ -8,17 +8,20 @@ import { EngineProvider } from '../ui/engine-context';
 import { createMockEngine } from '../ui/mock-engine';
 import { Sidebar, Tabbar } from '../ui/nav';
 import { WordBubbleProvider } from '../ui/ruby';
+import { ALEX, MEI, okStatus } from '../ui/testing';
+import { clearStatusCache } from '../ui/status';
 import { getStatus } from '../ui/voice';
 import { LevelScreen, overallBand } from './level';
 import { OrderItem } from './placement';
 
 vi.mock('../ui/voice', async (orig) => ({ ...(await orig<typeof import('../ui/voice')>()), getStatus: vi.fn(), play: vi.fn(async () => undefined), stopAudio: vi.fn() }));
 
-const status = (speech: boolean): ApiResult<StatusResponse> => ({ ok: true, data: { ok: true, version: 'x', configured: { sync: true, speech, talk: false }, budget: null } });
+const status = (speech: boolean, account = ALEX): ApiResult<StatusResponse> => okStatus(account, { sync: true, speech, talk: false });
 
 beforeEach(() => {
   window.history.replaceState(null, '', '/#/level');
   localStorage.clear();
+  clearStatusCache();
   vi.mocked(getStatus).mockImplementation(async () => status(false));
 });
 afterEach(cleanup);
@@ -29,15 +32,26 @@ const band = (cefr: SkillBand['cefr'], level: number, extra: Partial<SkillBand> 
 const result = (id: string, finished: string, skills: PlacementResult['skills']): PlacementResult =>
   ({ id, finished, skills, seeded: 0, knownWords: 0, startLevel: 0 });
 
-async function renderLevel(history: PlacementResult[] = []) {
+async function renderLevel(history: PlacementResult[] = [], account = ALEX) {
   const engine = createMockEngine({ latency: 0, persist: false, seed: false, history });
-  await engine.setSettings({ onboarded: true, accessCode: 'right' });
+  await engine.setSettings({ onboarded: true, token: 'tok', account });
   render(<EngineProvider engine={engine}><WordBubbleProvider><LevelScreen /></WordBubbleProvider></EngineProvider>);
   await flush(); await flush();
   return engine;
 }
 
 describe('Level page', () => {
+  it('§12 an account without Talk & Speaking: Speaking asks for the admin, not the key', async () => {
+    vi.mocked(getStatus).mockImplementation(async () => status(true, MEI));
+    await renderLevel([], MEI);
+    expect(screen.getByText('Ask the admin to turn on Talk & Speaking for your account — self-rated for now.')).toBeTruthy();
+    expect(screen.queryByText('Needs the speech key — self-rated for now.')).toBeNull();
+    cleanup(); clearStatusCache();
+    vi.mocked(getStatus).mockImplementation(async () => status(true, ALEX));
+    await renderLevel([], ALEX);
+    expect(screen.queryByText(/self-rated for now/)).toBeNull(); // speech configured + ai: real scores
+  });
+
   it('empty state: intro, Test all, one card per skill to test on its own', async () => {
     await renderLevel();
     expect(screen.getByText(/Where you stand in each skill on the CEFR scale/)).toBeTruthy();

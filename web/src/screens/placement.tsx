@@ -7,6 +7,7 @@ import type {
   Placement, PlacementAnswer, PlacementItem, PlacementProgress, PlacementResult, PlacementSection, Recording, Skill,
 } from '../engine/types';
 import { Button, Confirm, Option } from '../ui/components';
+import { endSession } from '../ui/auth';
 import { useEngine, useSettings } from '../ui/engine-context';
 import { Icon, PlayGlyph } from '../ui/icons';
 import { navigate } from '../ui/router';
@@ -25,6 +26,7 @@ export const SECTION: Record<PlacementSection, { name: string; what: string; min
   speaking: { name: 'Speaking', what: 'Repeat what you hear, then read two sentences aloud. Each one is recorded and scored.', minutes: 4 },
 };
 const SPEAK_SELF = 'Scores need the speech key, so for now tick what you can do. Your band will be marked “self-rated”.';
+const SPEAK_SELF_NO_AI = 'Talk & Speaking are off for your account (ask the admin to turn them on), so for now tick what you can do. Your band will be marked “self-rated”.';
 
 type View =
   | { kind: 'loading' }
@@ -165,6 +167,8 @@ function SectionIntro({ section, index, of, minutes, speakSelf, first, onStart, 
   section: PlacementSection; index: number; of: number; minutes: number; speakSelf: boolean; first: boolean; onStart: () => void; onSkip: () => void;
 }) {
   const s = SECTION[section];
+  const settings = useSettings();
+  const noAi = !!settings.token && settings.account?.ai === false;
   const noMic = section === 'speaking' && !speakSelf && !canRecord();
   useKeys({ Enter: noMic ? onSkip : onStart });
   return (
@@ -173,7 +177,7 @@ function SectionIntro({ section, index, of, minutes, speakSelf, first, onStart, 
         <div className="pl-intro">
           <div className="label">{of > 1 ? `Part ${index} of ${of} · ` : ''}about {speakSelf ? 1 : s.minutes} min</div>
           <h1 className="h1">{s.name}</h1>
-          <p className="what">{speakSelf ? SPEAK_SELF : s.what}</p>
+          <p className="what">{speakSelf ? (noAi ? SPEAK_SELF_NO_AI : SPEAK_SELF) : s.what}</p>
           {noMic
             ? <p className="note">This browser can't record, so this part is skipped.</p>
             : <p className="note">Not sure? Skip. Honest answers give the best level.</p>}
@@ -535,7 +539,8 @@ export function OrderItem({ item, onAnswer }: ItemProps<'order'>) {
 
 /** Repeat what you hear (聽後重複) or read aloud; scored by /api/speech. */
 function SpeakItem({ item, onAnswer }: ItemProps<'speak'> | ItemProps<'repeat'>) {
-  const { accessCode } = useSettings();
+  const engine = useEngine();
+  const { token } = useSettings();
   const repeat = item.kind === 'repeat';
   const ref = repeat ? item.text : item.target;
   const p = usePlayer(repeat ? item.audioUrl : null, ref, 2, repeat);
@@ -566,11 +571,15 @@ function SpeakItem({ item, onAnswer }: ItemProps<'speak'> | ItemProps<'repeat'>)
     if (!r) return;
     setPhase('busy'); setLevel(0);
     const out = await r.stop();
-    if (!accessCode) { setPhase('idle'); setMsg('Scoring needs the access code. Skip this one.'); return; }
-    const res = await scoreSpeech(out.wav, ref, accessCode);
+    if (!token) { setPhase('idle'); setMsg('Scoring needs an account. Skip this one.'); return; }
+    const res = await scoreSpeech(out.wav, ref, token);
     if (!res.ok) {
       setPhase('idle');
-      setMsg(res.status === 0 ? "You're offline, so this one can't be scored. Try again or skip." : "Couldn't score this one. Try again or skip.");
+      setMsg(res.status === 0 ? "You're offline, so this one can't be scored. Try again or skip."
+        : res.error.code === 'forbidden' ? 'Talk & Speaking are off for your account (ask the admin to turn them on). Skip this one.'
+        : res.status === 401 ? 'Your session ended. Skip this one, then log in again.'
+        : "Couldn't score this one. Try again or skip.");
+      if (res.status === 401) void endSession(engine);
       return;
     }
     const w = res.data.words;

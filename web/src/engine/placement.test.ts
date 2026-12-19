@@ -29,7 +29,7 @@ import {
 import { packOf, runLearner, simPlacement, skillAccuracy, type SkillAccuracy, type Truth } from './placement.sim';
 import { frontier, newWordBudget } from './session';
 import { isValidEvent, SrsState } from './srs';
-import { clock, ev, FakeServer, local, packFetch, placementPack, router, uniqueDb, ACCESS_CODE } from './testutil';
+import { clock, ev, FakeServer, local, packFetch, placementPack, router, uniqueDb, TOKEN } from './testutil';
 import type { AnswerEvent, Card, PlacementAnswer, PlacementItem, PlacementResult, Skill } from './types';
 
 const DAY = 86_400_000;
@@ -59,7 +59,7 @@ async function makeEngine(
   });
   engines.push(engine);
   await engine.init();
-  await engine.setSettings({ accessCode: ACCESS_CODE });
+  await engine.setSettings({ token: TOKEN });
   return { engine, clock: c, server };
 }
 

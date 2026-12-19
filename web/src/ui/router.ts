@@ -11,6 +11,8 @@ export type Route =
   | { name: 'progress' }
   | { name: 'level' }
   | { name: 'settings' }
+  /** §12 Users (admin only, not in the nav). */
+  | { name: 'admin' }
   | { name: 'session'; mode: SessionMode }
   /** Cards (§10): `#/cards`, `#/cards?deck=red`, `#/cards?deck=level&level=2`, `#/cards?deck=topic&topic=飲食`. */
   | { name: 'cards'; deck: Deck }
@@ -68,6 +70,7 @@ export function parseRoute(hash: string): Route {
     case 'talk': return a ? { name: 'talk', scenario: a } : { name: 'talk' };
     case 'progress': return { name: 'progress' };
     case 'settings': return { name: 'settings' };
+    case 'admin': return { name: 'admin' };
     case 'summary': return { name: 'summary' };
     case 'welcome': return { name: 'welcome' };
     case 'level': return { name: 'level' };

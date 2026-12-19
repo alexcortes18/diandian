@@ -5,7 +5,7 @@
 import type { MouseEvent, ReactNode } from 'react';
 import { SCENARIOS } from '../../api/_scenarios';
 import { bandText, CEFR_OF_LEVEL, SKILL_NAME } from '../engine/cefr';
-import type { DeckOverview, LevelIndex, Scenario, Skill, SkillBand, TodayPlan } from '../engine/types';
+import type { DeckOverview, FunStats, LevelIndex, Scenario, Skill, SkillBand, TodayPlan } from '../engine/types';
 import { LEVEL_NAMES } from '../engine/types';
 import { useEngine, useEngineQuery, useSettings } from '../ui/engine-context';
 import { DailyRing } from '../ui/fun';
@@ -96,7 +96,7 @@ export function TodayScreen() {
           </section>
         </div>
         <div className="hm-col">
-          <GoalBox plan={p} xpToday={fun.xpToday} />
+          <GoalBox plan={p} fun={fun} goal={settings.dailyCards} />
           <WordsBox d={d} cur={cur} />
           <LevelBox skills={skills} cur={cur} />
           <MoreBox plan={p} />
@@ -106,19 +106,24 @@ export function TodayScreen() {
   );
 }
 
-/** Daily goal: minutes ring, XP today, the week. */
-function GoalBox({ plan, xpToday }: { plan: TodayPlan; xpToday: number }) {
+/** Daily goal (§12): ring of cards answered today of `dailyCards` (can go past it), minutes as text, XP today, the week. */
+export function GoalBox({ plan, fun, goal }: { plan: TodayPlan; fun: FunStats; goal: number }) {
   const dow = (new Date().getDay() + 6) % 7;
-  const met = plan.minutesPlanned > 0 && plan.minutesDone >= plan.minutesPlanned;
+  const done = fun.cardsToday ?? 0;
+  const met = goal > 0 && done >= goal;
+  const left = Math.max(0, goal - done);
   const huge = useMedia('(min-width: 1600px)');
   return (
     <section className="box goal o-goal" aria-labelledby="goal-t">
       <div className="goal-in">
-      <DailyRing done={plan.minutesDone} total={plan.minutesPlanned} size={huge ? 104 : 92} />
+      <DailyRing done={done} total={goal} size={huge ? 104 : 92} />
       <div className="goal-t">
         <h2 id="goal-t">{met ? 'Goal reached!' : 'Daily goal'}</h2>
+        <p className="goal-left">{met ? `${fmt(done)} cards today${done > goal ? ` · ${fmt(done - goal)} extra` : ''}` : `${fmt(left)} more card${left === 1 ? '' : 's'} to reach ${fmt(goal)}`}</p>
         <p className="goal-sub">
-          <span className="xp-today"><Icon name="bolt" size={14} stroke={2.4} /><b className="num">+{fmt(xpToday)}</b> XP today</span>
+          <span className="min-today"><b className="num">{fmt(fun.minutesToday ?? 0)}</b> min today</span>
+          <span className="dot-sep" aria-hidden="true">·</span>
+          <span className="xp-today"><Icon name="bolt" size={14} stroke={2.4} /><b className="num">+{fmt(fun.xpToday)}</b> XP</span>
         </p>
       </div>
       <div className="wk" role="list" aria-label="This week">

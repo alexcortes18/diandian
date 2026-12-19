@@ -7,7 +7,8 @@ import { Icon } from '../ui/icons';
 import { goBack } from '../ui/router';
 import { HanziText, Pinyin, Ruby } from '../ui/ruby';
 import { useKeys } from '../ui/session-store';
-import { useApiStatus } from '../ui/status';
+import { endSession } from '../ui/auth';
+import { AI_OFF, aiOff, useApiStatus } from '../ui/status';
 import { canRecord, checkTones, play, scoreSpeech, startRecording, stopAudio } from '../ui/voice';
 import type { Recording } from '../engine/types';
 
@@ -41,7 +42,8 @@ export function SpeakingCard({ card, answer, next, sentenceHint }: {
 }) {
   const engine = useEngine();
   const settings = useSettings();
-  const api = useApiStatus(settings.accessCode);
+  const api = useApiStatus(settings.token);
+  const noAi = aiOff(settings, api);
   const [phase, setPhase] = useState<'idle' | 'rec' | 'busy' | 'done'>('idle');
   const [level, setLevel] = useState(0);
   const [result, setResult] = useState<Result | null>(null);
@@ -66,7 +68,7 @@ export function SpeakingCard({ card, answer, next, sentenceHint }: {
   }, []);
   useEffect(() => () => { if (result) URL.revokeObjectURL(result.url); }, [result]);
 
-  const speechReady = !!settings.accessCode && api.speech;
+  const speechReady = !!settings.token && api.speech && !noAi;
 
   async function start() {
     setMsg(null);
@@ -93,9 +95,11 @@ export function SpeakingCard({ card, answer, next, sentenceHint }: {
     const tones = checkTones(out.pcm, out.sampleRate, syls.map((s) => s.tone));
     let score: SpeechScore | null = null, scoreError: string | null = null;
     if (speechReady) {
-      const res = await scoreSpeech(out.wav, card.target, settings.accessCode!);
+      const res = await scoreSpeech(out.wav, card.target, settings.token!);
       if (res.ok) score = res.data;
-      else scoreError = res.status === 0 ? "You're offline, so there's no score this time." : res.error.code === 'limit' ? 'Daily scoring limit reached.' : 'Scoring failed this time.';
+      else scoreError = res.status === 0 ? "You're offline, so there's no score this time." : res.error.code === 'limit' ? 'Daily scoring limit reached.'
+        : res.error.code === 'forbidden' ? AI_OFF : res.status === 401 ? 'Your session ended. Log in again.' : 'Scoring failed this time.';
+      if (!res.ok && res.status === 401) void endSession(engine);
     }
     setResult({ url: URL.createObjectURL(out.wav), ms: out.durationMs, score, scoreError, tones });
     setPhase('done');
@@ -145,7 +149,7 @@ export function SpeakingCard({ card, answer, next, sentenceHint }: {
       scoreArea = (
         <div className="score fade-in" role="status">
           <div className="lab">
-            <b>{result.scoreError ?? 'Scores need the speech key'}</b>
+            <b>{result.scoreError ?? (noAi ? 'No score: Talk & Speaking are off for your account' : !settings.token ? 'Scores need an account' : 'Scores need the speech key')}</b>
             <small>{result.tones ? `${result.tones.syllables.filter((s) => s.ok).length} of ${syls.length} tones right · ` : ''}Tap Replay to hear yourself.</small>
           </div>
         </div>
@@ -158,7 +162,10 @@ export function SpeakingCard({ card, answer, next, sentenceHint }: {
           <b className={phase === 'rec' ? '' : 'muted'} style={{ fontWeight: phase === 'rec' ? 600 : 500 }}>
             {phase === 'rec' ? 'Listening… tap to stop' : phase === 'busy' ? 'Checking…' : 'Tap the mic and read it aloud'}
           </b>
-          <small>{msg ?? (speechReady || api.loading ? 'Up to 15 seconds.' : 'Scores need the speech key. You can still record and listen.')}</small>
+          <small>{msg ?? (speechReady || api.loading ? 'Up to 15 seconds.'
+            : noAi ? `${AI_OFF} You can still record and listen.`
+            : !settings.token ? 'Scores need an account (log in from Settings). You can still record and listen.'
+            : 'Scores need the speech key. You can still record and listen.')}</small>
         </div>
       </div>
     );

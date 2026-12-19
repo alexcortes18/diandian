@@ -1,6 +1,7 @@
 // Shared request guards for every /api handler.
-// Check order (CONTRACTS §4): access code (401) → body size (413) → configured (503)
-// → limits (429 / 402) → work → upstream retry once (502).
+// Check order (CONTRACTS §4, §12): session (401; without a store nothing can be checked → 503 first)
+// → account rights (403) → body size (413) → configured (503) → limits (429 / 402) → work
+// → upstream retry once (502). The session check itself lives in `_users.ts` (`requireUser`).
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { ApiError } from '../src/engine/types.js';
 
@@ -10,6 +11,8 @@ const STATUS: Record<ErrorCode, number> = {
   'bad-request': 400,
   unauthorized: 401,
   'budget-reached': 402,
+  forbidden: 403,
+  conflict: 409,
   'too-large': 413,
   limit: 429,
   upstream: 502,
@@ -41,19 +44,24 @@ function digest(s: string): Buffer {
 }
 
 /**
- * Constant-time check of `X-Access-Code` against env `ACCESS_CODE`.
- * Both sides are hashed first so neither the length nor the content leaks through timing.
- * No ACCESS_CODE set → every request is refused (fail closed).
+ * Constant-time check of a legacy access code (CONTRACTS §12: only the one-time admin claim
+ * still uses it) against env `ACCESS_CODE`. Both sides are hashed first so neither the length nor
+ * the content leaks through timing. No ACCESS_CODE set → always false (fail closed).
  */
-export function accessCodeOk(request: Request, env: NodeJS.ProcessEnv = process.env): boolean {
+export function legacyCodeOk(given: unknown, env: NodeJS.ProcessEnv = process.env): boolean {
   const expected = env.ACCESS_CODE ?? '';
-  const given = request.headers.get('x-access-code') ?? '';
-  if (!expected || !given || given.length > 512) return false;
+  if (!expected || typeof given !== 'string' || !given || given.length > 512) return false;
   return timingSafeEqual(digest(given), digest(expected));
 }
 
-export function requireAccess(request: Request, env: NodeJS.ProcessEnv = process.env): void {
-  if (!accessCodeOk(request, env)) throw new HttpError('unauthorized', 'Missing or wrong access code.');
+/**
+ * The caller's IP for rate limits: first `x-forwarded-for` entry (Vercel sets it and drops a
+ * client-sent one), else `x-real-ip`, else 'unknown'. Trimmed to a safe key fragment.
+ */
+export function clientIp(request: Request): string {
+  const fwd = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim();
+  const ip = fwd || request.headers.get('x-real-ip')?.trim() || '';
+  return ip.replace(/[^0-9A-Za-z:._-]/g, '').slice(0, 64) || 'unknown';
 }
 
 /** Body size limits per endpoint, in bytes. */
@@ -61,6 +69,8 @@ export const BODY_LIMITS = {
   sync: 3_000_000, // 2000 events × ≤ 1.5 KB (Vercel's own request limit is 4.5 MB)
   speech: 500_000, // 15 s of 16 kHz mono 16-bit PCM = 480,000 bytes + header
   talk: 64_000,
+  auth: 4_096,
+  admin: 4_096,
 } as const;
 
 /**
@@ -133,11 +143,15 @@ export function minuteBucket(now: number): number {
   return Math.floor(now / 60_000);
 }
 
-/** Per-minute + per-day rules for one endpoint. */
-export function windowRules(name: string, now: number, perMin: number, perDay: number): LimitRule[] {
+/**
+ * Per-minute + per-day rules for one endpoint. `scope` (e.g. `u:<id>`) makes them per user;
+ * without it they are global.
+ */
+export function windowRules(name: string, now: number, perMin: number, perDay: number, scope?: string): LimitRule[] {
+  const base = scope ? `rl:${name}:${scope}` : `rl:${name}`;
   return [
-    { key: `rl:${name}:min:${minuteBucket(now)}`, limit: perMin, ttlSec: 120, message: `Too many ${name} requests this minute.` },
-    { key: `rl:${name}:day:${utcDay(now)}`, limit: perDay, ttlSec: 2 * 86_400, message: `Daily ${name} limit reached.` },
+    { key: `${base}:min:${minuteBucket(now)}`, limit: perMin, ttlSec: 120, message: `Too many ${name} requests this minute.` },
+    { key: `${base}:day:${utcDay(now)}`, limit: perDay, ttlSec: 2 * 86_400, message: `Daily ${name} limit reached.` },
   ];
 }
 

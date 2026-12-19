@@ -301,7 +301,10 @@ describe('⑨ session end', () => {
     expect(screen.getByText('12')).toBeTruthy();
     expect(screen.getByText('+255')).toBeTruthy();
     expect(screen.getByText(/No pinyin needed now/).textContent).toMatch(/喜歡.*謝謝/);
-    expect(screen.getByRole('img', { name: /of 60 minutes today/ })).toBeTruthy();
+    const ring = screen.getByRole('img', { name: /cards today/ });
+    expect(ring.getAttribute('aria-label')).toBe(`${engine.fun().cardsToday} of 50 cards today`); // §12 the goal is cards
+    expect(screen.getByText(`${engine.fun().minutesToday} min today`)).toBeTruthy();
+    expect(screen.queryByText('Goal reached')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Keep going · 5 more' }));
     expect(onMore).toHaveBeenCalled();
   });

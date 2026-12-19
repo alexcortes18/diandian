@@ -15,6 +15,7 @@ import { LevelScreen } from './screens/level';
 import { PlacementScreen } from './screens/placement';
 import { PracticeScreen } from './screens/practice';
 import { ProgressScreen, WordSearch } from './screens/progress';
+import { AdminScreen } from './screens/admin';
 import { SessionScreen } from './screens/session';
 import { SettingsScreen } from './screens/settings';
 import { SignInScreen } from './screens/signin';
@@ -56,6 +57,7 @@ export function App({ engine }: { engine: Engine }) {
 function tabOf(r: Route): TabKey | 'settings' | null {
   switch (r.name) {
     case 'today': case 'decks': case 'practice': case 'progress': case 'level': case 'settings': return r.name;
+    case 'admin': return 'settings';
     case 'talk': return 'talk';
     case 'cards': return 'decks'; // a Cards session belongs to the Cards tab (Mac sidebar)
     default: return null;
@@ -119,6 +121,7 @@ function Screen({ route }: { route: Route }) {
     case 'talk': return <TalkScreen key={route.scenario ?? 'list'} scenario={route.scenario} />;
     case 'progress': return <ProgressScreen />;
     case 'settings': return <SettingsScreen />;
+    case 'admin': return <AdminScreen />;
     case 'session': return <SessionScreen key={route.mode} mode={route.mode} />;
     case 'cards': return <CardsSession key={JSON.stringify(route.deck)} deck={route.deck} />;
     case 'word': return <WordScreen key={route.id + (route.say ? ':say' : '')} id={route.id} say={route.say} />;

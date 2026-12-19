@@ -27,7 +27,7 @@ export interface MockOptions {
   sentences?: Sentence[];
   manifest?: Manifest;
   chars?: CharInfo[];
-  /** Level test includes the Speaking section (default: when an access code is saved). */
+  /** Level test includes the Speaking section (default: when signed in with an account that may use Talk & Speaking). */
   speech?: boolean;
   /** A finished level test to start with (default none). */
   placement?: PlacementResult | null;
@@ -37,7 +37,7 @@ export interface MockOptions {
 
 const DEFAULT_SETTINGS: Settings = {
   readingMode: 'auto', script: 'pinyin', newPerDay: 20, dailyMinutes: 60, writing: false, aiEnabled: true,
-  audioRate: 1, accessCode: null, onboarded: false, name: 'Alex', wordColors: true, theme: 'paper',
+  audioRate: 1, accessCode: null, token: null, account: null, dailyCards: 50, onboarded: false, name: 'Alex', wordColors: true, theme: 'paper',
 };
 const SETTINGS_KEY = 'diandian.mock.settings';
 
@@ -531,7 +531,7 @@ export function createMockEngine(opts: MockOptions = {}): Engine {
       const same = !want || (livePlacement && want.length === livePlacement.skills.length && want.every((x) => livePlacement!.skills.includes(x)));
       if (!livePlacement || livePlacement.finished || o?.restart || !same) {
         livePlacement = createMockPlacement({
-          now, wait, speech: opts.speech ?? !!settings.accessCode, skills: want, onChange: emit,
+          now, wait, speech: opts.speech ?? (!!settings.token && !!settings.account?.ai), skills: want, onChange: emit,
           onFinish: (r) => { history.push(r); livePlacement = null; unsynced++; emit(); },
         }, ++placementCount);
       }
@@ -561,7 +561,10 @@ export function createMockEngine(opts: MockOptions = {}): Engine {
       const dow = (new Date(today0()).getDay() + 6) % 7;
       let streak = t.length ? 1 : 0;
       for (let i = dow - 1; i >= 0 && wk[i]; i--) streak++;
-      return { xpToday: t.reduce((x, a) => x + a.xp, 0), xpTotal: 1840 + answers.reduce((x, a) => x + a.xp, 0), streakDays: streak, bestComboToday: best };
+      return {
+        xpToday: t.reduce((x, a) => x + a.xp, 0), xpTotal: 1840 + answers.reduce((x, a) => x + a.xp, 0), streakDays: streak, bestComboToday: best,
+        cardsToday: t.length, minutesToday: Math.round(t.reduce((m, a) => m + Math.min(a.ms, 60_000), 0) / MIN),
+      };
     },
     decks(): DeckOverview {
       // Realistic TOCFL totals with a learner around A1–A2 (screens and screenshots).
@@ -627,10 +630,25 @@ export function createMockEngine(opts: MockOptions = {}): Engine {
       if (persist) { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch { /* ignore */ } }
       emit();
     },
+    // §12 Simplified: the mock keeps its seeded history for any account (the real engine wipes another owner's data).
+    async signIn(res) {
+      await wait(undefined);
+      settings = { ...settings, token: res.token, account: res.account };
+      if (persist) { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch { /* ignore */ } }
+      emit();
+      await engine.sync();
+    },
+    async signOut() {
+      await wait(undefined);
+      answers.length = 0; cards.clear(); marks.clear(); peeks.clear(); peekedSince.clear(); unsynced = 0; last = null;
+      settings = { ...DEFAULT_SETTINGS, theme: settings.theme };
+      if (persist) { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch { /* ignore */ } }
+      emit();
+    },
     async sync() {
       await new Promise((r) => setTimeout(r, latency ? 700 : 0));
       if (typeof navigator !== 'undefined' && navigator.onLine === false) last = { ok: false, pushed: 0, pulled: 0, at: last?.at ?? null, error: 'offline' };
-      else if (!settings.accessCode) last = { ok: false, pushed: 0, pulled: 0, at: last?.at ?? null, error: 'unauthorized' };
+      else if (!settings.token) last = { ok: false, pushed: 0, pulled: 0, at: last?.at ?? null, error: 'unauthorized' };
       else { last = { ok: true, pushed: unsynced, pulled: 0, at: now() }; unsynced = 0; }
       emit();
       return last;

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { encodeWavBytes } from '../src/voice/wav';
 import { DEFAULT_SPEECH_SECONDS, handleSpeech, mapScore, parseWav, SPEECH_PER_DAY, speechSecondsFromEnv, speechSecondsKeys, type SpeechDeps } from './speech';
 import { MemoryStore } from './_store';
-import { CODE, errorCode, req } from './_testutil';
+import { errorCode, makeUser, req } from './_testutil';
 
 const NOW = Date.UTC(2026, 11, 18, 12);
 const wav = (seconds: number, rate = 16000) => encodeWavBytes(new Float32Array(Math.round(seconds * rate)).fill(0.1), rate);
@@ -26,21 +26,46 @@ const AZURE_SCORE = {
   ],
 };
 
+let store: MemoryStore;
+/** A signed-in user with Talk & Speaking allowed. */
+let TOKEN: string;
+beforeEach(async () => {
+  store = new MemoryStore(() => NOW);
+  TOKEN = (await makeUser(store, { ai: true, now: NOW })).token;
+});
+
 function deps(over: Partial<SpeechDeps> = {}): SpeechDeps & { fetch: ReturnType<typeof vi.fn> } {
   const f = vi.fn(async () => Response.json(AZURE_SCORE));
-  return { store: new MemoryStore(() => NOW), config: { key: 'speech-key', region: 'eastasia' }, fetch: f as unknown as typeof fetch, now: NOW, ...over } as SpeechDeps & {
+  return { store, config: { key: 'speech-key', region: 'eastasia' }, fetch: f as unknown as typeof fetch, now: NOW, ...over } as SpeechDeps & {
     fetch: ReturnType<typeof vi.fn>;
   };
 }
 const run = (r: Request, d: SpeechDeps) => handleSpeech(r, d).catch((e: { toResponse(): Response }) => e.toResponse());
-const scoreReq = (body: BodyInit = wav(1.2), ref = '你好') => req(`/api/speech?mode=score&ref=${encodeURIComponent(ref)}`, { body });
+const scoreReq = (body: BodyInit = wav(1.2), ref = '你好', token: string | null = TOKEN) =>
+  req(`/api/speech?mode=score&ref=${encodeURIComponent(ref)}`, { body, token });
 
-beforeEach(() => vi.stubEnv('ACCESS_CODE', CODE));
 afterEach(() => vi.unstubAllEnvs());
 
 describe('guards', () => {
-  it('401 without the code', async () => {
-    expect((await run(req('/api/speech?mode=stt', { body: wav(1), code: null }), deps())).status).toBe(401);
+  it('401 without a session', async () => {
+    expect((await run(req('/api/speech?mode=stt', { body: wav(1), token: null }), deps())).status).toBe(401);
+  });
+  it('403 for an account without Talk & Speaking, before anything else', async () => {
+    const plain = await makeUser(store, { now: NOW });
+    const d = deps();
+    const res = await run(scoreReq(wav(1.2), '你好', plain.token), d);
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: { code: 'forbidden', message: 'Talk and Speaking are off for this account' } });
+    expect(d.fetch).not.toHaveBeenCalled();
+    // even a too-large body gets the 403 first (auth before size)
+    expect((await run(scoreReq(new Uint8Array(600_000), '你好', plain.token), d)).status).toBe(403);
+  });
+  it('the admin always may (ai is implied)', async () => {
+    const admin = await makeUser(store, { admin: true, now: NOW });
+    expect((await run(scoreReq(wav(1.2), '你好', admin.token), deps())).status).toBe(200);
+  });
+  it('503 without a store (no session can be checked)', async () => {
+    expect((await run(scoreReq(), deps({ store: null }))).status).toBe(503);
   });
   it('413 over the body limit and over 15 s', async () => {
     expect((await run(scoreReq(new Uint8Array(600_000)), deps())).status).toBe(413);
@@ -54,7 +79,7 @@ describe('guards', () => {
   });
   it('400 for 44.1 kHz audio or a missing ref', async () => {
     expect((await run(scoreReq(wav(1, 44100)), deps())).status).toBe(400);
-    expect((await run(req('/api/speech?mode=score', { body: wav(1) }), deps())).status).toBe(400);
+    expect((await run(req('/api/speech?mode=score', { body: wav(1), token: TOKEN }), deps())).status).toBe(400);
   });
   it(`429 after ${SPEECH_PER_DAY} calls a day`, async () => {
     const d = deps();
@@ -86,7 +111,7 @@ describe('Azure request', () => {
   });
   it('stt mode sends no assessment header and maps the text', async () => {
     const d = deps();
-    const res = await run(req('/api/speech?mode=stt', { body: wav(1) }), d);
+    const res = await run(req('/api/speech?mode=stt', { body: wav(1), token: TOKEN }), d);
     const h = (d.fetch.mock.calls[0] as [string, RequestInit])[1].headers as Record<string, string>;
     expect(h['Pronunciation-Assessment']).toBeUndefined();
     expect(await res.json()).toEqual({ mode: 'stt', text: '你好。', confidence: 0.93 });

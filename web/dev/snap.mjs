@@ -1,7 +1,10 @@
 // Dev-only: screenshot the mock preview in headless Chrome.
-// usage: node dev/snap.mjs <outDir> <name> <hash> [phone|mac|wide] [settingsJSON] [clickText...]
+// usage: node dev/snap.mjs <outDir> <name> <hash> [phone|mac|wide] [settingsJSON] [step...]
 //   e.g. node dev/snap.mjs /tmp/shots home '#/today' mac '{"theme":"mist"}'
 // Needs `npx vite --port 5199` running. phone = 390×844, mac = 1440×900, wide = 1920×1080.
+// Settings default to a signed-in admin (fake token "mock:alex"); sign-in screen: '{"onboarded":false,"token":null,"account":null}'.
+// Steps: "Text" clicks the first visible button/link starting with Text · "$css" clicks that element ·
+//   "#id=value" types value into that input · "~ms" waits. Env API_MODE sets the fake server mode (see dev/mock-main.tsx).
 import { spawn } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 
@@ -38,13 +41,26 @@ try {
   await send('Runtime.enable');
   await send('Page.navigate', { url: BASE });
   await sleep(1200);
-  const s = { onboarded: true, accessCode: 'mock', ...JSON.parse(SETTINGS) };
-  await evaluate(`localStorage.setItem('diandian.mock.settings', ${JSON.stringify(JSON.stringify(s))}); 1`);
+  const ALEX = { id: 'u_alex', username: 'alex', admin: true, ai: true };
+  const s = { onboarded: true, token: 'mock:alex', account: ALEX, accessCode: null, ...JSON.parse(SETTINGS) };
+  await evaluate(`localStorage.setItem('diandian.mock.settings', ${JSON.stringify(JSON.stringify(s))}); localStorage.setItem('diandian.mock.api', ${JSON.stringify(process.env.API_MODE ?? '')}); localStorage.removeItem('diandian.offline'); 1`);
   await evaluate(`location.replace(${JSON.stringify(BASE + '?r=1' + HASH)}); 1`);
   await sleep(1800);
   if (process.env.DEBUG) console.log(await evaluate(`localStorage.getItem('diandian.mock.settings') + ' ' + location.href + ' ' + document.body.innerText.slice(0, 80)`));
   for (const t of CLICKS) {
-    await evaluate(`(() => { const el = [...document.querySelectorAll('button, a, [role=button]')].find((b) => b.textContent.trim().startsWith(${JSON.stringify(t)}) && b.offsetParent !== null); if (el) el.click(); return !!el; })()`);
+    if (t.startsWith('~')) { await sleep(Number(t.slice(1)) || 500); continue; }
+    if (t.startsWith('$')) {
+      await evaluate(`(() => { const el = document.querySelector(${JSON.stringify(t.slice(1))}); if (el) el.click(); return !!el; })()`);
+    } else if (/^#[\w-]+=/.test(t)) {
+      const i = t.indexOf('=');
+      await evaluate(`(() => { const el = document.querySelector(${JSON.stringify(t.slice(0, i))}); if (!el) return false;
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, ${JSON.stringify(t.slice(i + 1))});
+        el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new FocusEvent('focusout', { bubbles: true })); return true; })()`);
+      await sleep(150);
+      continue;
+    } else {
+      await evaluate(`(() => { const el = [...document.querySelectorAll('button, a, [role=button]')].find((b) => b.textContent.trim().startsWith(${JSON.stringify(t)}) && b.offsetParent !== null); if (el) el.click(); return !!el; })()`);
+    }
     await sleep(600);
   }
   await sleep(400);

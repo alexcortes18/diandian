@@ -227,6 +227,9 @@
 .hm .goal-t { grid-area: t; min-width: 0; }
 .hm .goal-t h2 { font-size: calc(var(--k) * 17px); font-weight: 650; letter-spacing: -.15px; }
 .hm .goal-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 0 4px; margin-top: 3px; font-size: calc(var(--k) * 13px); color: var(--ink2); }
+.hm .goal-left { margin-top: 2px; font-size: calc(var(--k) * 13.5px); color: var(--ink); font-weight: 550; }
+.hm .goal-sub .min-today b { font-weight: 700; color: var(--ink); }
+.hm .goal-sub .dot-sep { color: var(--ink3); padding: 0 2px; }
 .hm .xp-today { display: inline-flex; align-items: center; gap: 2px; color: var(--accent); }
 .hm .xp-today b { font-weight: 750; }
 .hm .wk { grid-area: wk; display: flex; justify-content: space-between; gap: 4px; }

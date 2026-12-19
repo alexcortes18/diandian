@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Card, Deck, GradeResult, LevelIndex, MatchRound, Outcome, Session, SessionSummary } from '../engine/types';
 import { LEVEL_NAMES } from '../engine/types';
 import { Button, ProgressBar } from '../ui/components';
-import { useEngine, useEngineQuery } from '../ui/engine-context';
+import { useEngine, useSettings } from '../ui/engine-context';
 import { beep, ComboChip, Confetti, DailyRing, useXpToasts, XpToasts } from '../ui/fun';
 import { Icon } from '../ui/icons';
 import { HanziText } from '../ui/ruby';
@@ -256,12 +256,14 @@ export function CardsEnd({ summary, bonusXp = 0, bestCombo, canMore = true, onMo
   canMore?: boolean | null; onMore: () => void; onDone: () => void;
 }) {
   const engine = useEngine();
-  const plan = useEngineQuery((e) => e.today());
+  const settings = useSettings(); // re-render on engine changes
+  const fun = engine.fun();
   const pct = summary.answered ? Math.round((summary.correct / summary.answered) * 100) : 0;
   const faded = summary.faded.map((id) => engine.word(id)).filter((w) => !!w);
   const xp = (summary.xp ?? 0) + bonusXp;
-  const minutes = plan.data?.minutesDone ?? 0;
-  const goal = plan.data?.minutesPlanned ?? engine.settings().dailyMinutes;
+  const cards = fun.cardsToday ?? 0;
+  const goal = settings.dailyCards;
+  const met = goal > 0 && cards >= goal;
   return (
     <div className="card ck ck-end">
       <Confetti />
@@ -269,7 +271,11 @@ export function CardsEnd({ summary, bonusXp = 0, bestCombo, canMore = true, onMo
         <div className="ck-col ck-end-col">
           <div className="ck-well zh" lang="zh-Hant-TW">做得好！</div>
           <div className="ck-sub">Nice work · {summary.answered} card{summary.answered === 1 ? '' : 's'}</div>
-          <DailyRing done={minutes} total={goal} />
+          <DailyRing done={cards} total={goal} />
+          <div className="ck-time">
+            {met && <span className="met"><Icon name="check" size={14} stroke={3} />Goal reached</span>}
+            <span>{fun.minutesToday ?? 0} min today</span>
+          </div>
           <div className="ck-stats">
             <div><b className="num">{pct}%</b><span>right</span></div>
             <div><b className="num">{bestCombo ?? summary.bestCombo ?? 0}</b><span>best combo</span></div>

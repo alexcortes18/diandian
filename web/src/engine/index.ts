@@ -1,8 +1,8 @@
 // createEngine(): the single object screens talk to (types.ts `Engine`).
 import { ContentPack, EMPTY_MANIFEST, loadContent } from './content';
-import { EngineDB, META } from './db';
+import { EngineDB, META, META_KEPT_ON_WIPE } from './db';
 import { displaySupport, peeksInWindow, supportFor as tableSupport } from './ruby';
-import { buildPlan, createSession, forecast, LEARN_AHEAD_MS, studied, type AnswerResult, type Core } from './session';
+import { aiAllowed, buildPlan, createSession, forecast, LEARN_AHEAD_MS, studied, type AnswerResult, type Core } from './session';
 import { deckOverview, emptyOverview, funStats, matchRound as buildMatchRound, topicsOf } from './cards';
 import {
   answerXp,
@@ -23,6 +23,7 @@ import { skillLevelsOf } from './cefr';
 export { skillLevelsOf } from './cefr';
 import {
   LEVEL_NAMES,
+  type Account,
   type AnswerEvent,
   type Card,
   type CardId,
@@ -82,11 +83,20 @@ export const DEFAULT_SETTINGS: Settings = {
   aiEnabled: true,
   audioRate: 1,
   accessCode: null,
+  token: null,
+  account: null,
+  dailyCards: 50,
   onboarded: false,
   name: null,
   wordColors: true,
   theme: 'paper',
 };
+
+/** §12 Daily goal choices (cards answered per day). */
+export const DAILY_CARDS_CHOICES: readonly number[] = [20, 30, 50, 75, 100, 150];
+/** §12 How long signIn / signOut wait for their sync before going on (the sync keeps running after signIn). */
+export const SIGN_IN_SYNC_MS = 4_000;
+export const SIGN_OUT_SYNC_MS = 2_000;
 
 export const AUTO_SYNC_EVERY_MS = 5 * 60_000;
 export const AUTO_SYNC_AFTER_EVENTS = 20;
@@ -98,15 +108,16 @@ export type EngineImplementation = Engine & {
   /** Stops timers and listeners, closes IndexedDB. */
   dispose(): void;
   /** Diagnostics for tests. */
-  readonly internals: { srs: SrsState; sync: SyncClient | null; db: EngineDB | null; deviceId: string };
+  readonly internals: { srs: SrsState; sync: SyncClient | null; db: EngineDB | null; deviceId: string; owner: string | null };
 };
 
 export function createEngine(opts: EngineOptions = {}): EngineImplementation {
   return new EngineImpl(opts);
 }
 
+/** The last /api/status answer, for the token it was fetched with (§12). */
 interface StatusCache {
-  code: string;
+  token: string;
   data: StatusResponse | null;
   at: number;
 }
@@ -134,6 +145,8 @@ class EngineImpl implements Engine {
   private placementLive: PlacementImpl | null = null;
   /** Sentence ids recently used by level tests on this device. */
   private placementSeen: Record<string, number> = {};
+  /** §12 Whose data this device holds (META.owner): an account id, 'offline', 'legacy', or null = nobody's. */
+  private owner: string | null = null;
 
   constructor(o: EngineOptions) {
     const f = o.fetch ?? ((...args: Parameters<typeof fetch>) => globalThis.fetch(...args));
@@ -165,7 +178,7 @@ class EngineImpl implements Engine {
   }
 
   get internals() {
-    return { srs: this.srs, sync: this.syncClient, db: this.db, deviceId: this.deviceId };
+    return { srs: this.srs, sync: this.syncClient, db: this.db, deviceId: this.deviceId, owner: this.owner };
   }
 
   /* ───────────── init ───────────── */
@@ -195,7 +208,7 @@ class EngineImpl implements Engine {
     const stored = await db.getMeta<Partial<Settings>>(META.settings);
     this.settingsVal = sanitizeSettings({ ...DEFAULT_SETTINGS, ...(stored ?? {}) });
     const status = await db.getMeta<StatusCache>(META.status);
-    if (status && status.code === this.settingsVal.accessCode) this.statusCache = status;
+    if (status && this.settingsVal.token && status.token === this.settingsVal.token) this.statusCache = status;
     const saved = await db.getMeta<unknown>(META.placement).catch(() => undefined);
     this.placementSaved = isPlacementState(saved) && !saved.result ? saved : null;
     const seen = await db.getMeta<Record<string, number>>(META.placementSeen).catch(() => undefined);
@@ -217,13 +230,23 @@ class EngineImpl implements Engine {
       if (Number.isFinite(n) && n > this.counter) this.counter = n;
     }
 
+    // §12 Whose data is this? Set once: the signed-in account, the old access-code data, or offline practice.
+    const owner = await db.getMeta<string>(META.owner).catch(() => undefined);
+    if (typeof owner === 'string' && owner) this.owner = owner;
+    else {
+      const s = this.settingsVal;
+      this.owner = s.token && s.account ? s.account.id : s.accessCode ? 'legacy' : rows.length ? 'offline' : null;
+      if (this.owner) await db.setMeta(META.owner, this.owner).catch(() => undefined);
+    }
+
     this.syncClient = new SyncClient({
       db,
       fetch: this.opts.fetch,
       apiBase: this.opts.apiBase,
       now: () => this.opts.now(),
       deviceId,
-      accessCode: () => this.settingsVal.accessCode,
+      token: () => this.settingsVal.token,
+      unauthorized: (token) => this.onUnauthorized(token),
       receive: (evts) => {
         this.srs.add(evts);
         this.emit();
@@ -552,7 +575,7 @@ class EngineImpl implements Engine {
       pack: this.requirePack(),
       now: () => this.opts.now(),
       random: () => this.opts.random(),
-      speechConfigured: () => !!this.statusCache?.data?.configured.speech,
+      speechConfigured: () => !!this.statusCache?.data?.configured.speech && aiAllowed(this.core),
       save: (st) => this.savePlacement(st),
       appendMany: (events) => this.appendMany(events),
       onFinished: () => {
@@ -653,33 +676,139 @@ class EngineImpl implements Engine {
     return this.settingsVal;
   }
 
+  /** Changes settings. To sign in use signIn() (it decides whose data stays); a token set here is used as is. */
   async setSettings(patch: Partial<Settings>): Promise<void> {
-    const prevCode = this.settingsVal.accessCode;
+    const prevToken = this.settingsVal.token;
     this.settingsVal = sanitizeSettings({ ...this.settingsVal, ...patch });
     try {
       await this.db?.setMeta(META.settings, this.settingsVal);
     } catch (err) {
       console.warn('[engine] could not store settings', err);
     }
-    if (this.settingsVal.accessCode !== prevCode) {
-      this.statusCache = null;
-      this.syncClient?.resetBackoff();
-      if (this.settingsVal.accessCode) {
-        void this.refreshStatus();
-        if (this.opts.autoSync) void this.autoSync();
+    if (this.settingsVal.token !== prevToken) this.onTokenChanged();
+    this.emit();
+  }
+
+  private onTokenChanged(): void {
+    this.statusCache = null;
+    this.syncClient?.resetBackoff();
+    if (this.settingsVal.token) {
+      void this.refreshStatus();
+      if (this.opts.autoSync) void this.autoSync();
+    }
+  }
+
+  /* ───────────── accounts (§12) ───────────── */
+
+  async signIn(res: { token: string; account: Account }): Promise<void> {
+    await this.init();
+    const token = cleanToken(res?.token);
+    const account = sanitizeAccount(res?.account);
+    if (!token || !account) throw new Error('signIn: needs a token and an account');
+    const owner = this.effectiveOwner();
+    const keep =
+      owner === null || owner === account.id || owner === 'offline' || (owner === 'legacy' && account.admin);
+    const base = keep ? this.settingsVal : { ...DEFAULT_SETTINGS, theme: this.settingsVal.theme };
+    const next = sanitizeSettings({ ...base, token, account, onboarded: true, accessCode: null });
+    if (!keep) {
+      // Someone else's data (their server log has it): remove this device's copy first. Still signed in
+      // as them (switching accounts): push their last answers first, like signOut.
+      if (this.settingsVal.token && owner !== 'legacy') await withTimeout(this.sync(), SIGN_OUT_SYNC_MS);
+      await this.wipeLocal(next, account.id);
+    } else {
+      const db = this.db;
+      if (owner === null || owner === 'offline') {
+        // Practised offline (or the old log of a signed-out device), or nothing yet: upload all of it into
+        // this account and pull this account's log from the start. Drops a sync still running for another token.
+        this.syncClient?.reset();
+        if (db)
+          await db.transaction('rw', db.events, db.meta, async () => {
+            await db.events.toCollection().modify({ pending: 1 });
+            await db.meta.bulkDelete([META.cursor, META.lastSync]);
+          });
+        this.pendingCount = await (db?.events.count() ?? Promise.resolve(this.srs.size)).catch(() => this.srs.size);
+      } else {
+        // This account's data (or the legacy log, which the server moved into the admin account with its
+        // epoch, so the cursor stays valid): keep the cursor, drop a sync still running with the old token.
+        this.syncClient?.abort();
       }
+      if (db)
+        await db.transaction('rw', db.meta, async () => {
+          await db.meta.put({ key: META.settings, value: next });
+          await db.meta.put({ key: META.owner, value: account.id });
+        });
+      this.settingsVal = next;
+      this.owner = account.id;
+    }
+    this.onTokenChanged();
+    this.emit();
+    // Restore history from the account; don't hold the screen longer than a few seconds.
+    await withTimeout(this.sync(), SIGN_IN_SYNC_MS);
+  }
+
+  async signOut(): Promise<void> {
+    await this.init();
+    if (this.settingsVal.token) await withTimeout(this.sync(), SIGN_OUT_SYNC_MS);
+    await this.wipeLocal({ ...DEFAULT_SETTINGS, theme: this.settingsVal.theme }, null);
+    this.emit();
+  }
+
+  /** The stored owner, or for a device that has none yet: its local data is offline practice (or legacy). */
+  private effectiveOwner(): string | null {
+    if (this.owner) return this.owner;
+    if (this.srs.size === 0 && this.pendingCount === 0) return null;
+    return this.settingsVal.accessCode ? 'legacy' : 'offline';
+  }
+
+  /**
+   * §12 Removes everything learned on this device: the answer log (cards, marks, talks, level tests, the
+   * pending queue), the sync cursor and last result, the cached status, the unfinished level test and its
+   * seen sentences, every setting. Keeps the deviceId, the event counter and the cached content pack.
+   * Writes `settings` and `owner` in the same transaction. Callers notify subscribers.
+   */
+  private async wipeLocal(settings: Settings, owner: string | null): Promise<void> {
+    this.syncClient?.reset();
+    const db = this.db;
+    if (db) {
+      await db.transaction('rw', db.events, db.meta, async () => {
+        await db.events.clear();
+        const keys = (await db.meta.toCollection().primaryKeys()) as string[];
+        await db.meta.bulkDelete(keys.filter((k) => !META_KEPT_ON_WIPE.includes(k)));
+        await db.meta.put({ key: META.settings, value: settings });
+        if (owner) await db.meta.put({ key: META.owner, value: owner });
+      });
+    }
+    this.settingsVal = sanitizeSettings(settings);
+    this.owner = owner;
+    this.statusCache = null;
+    this.pendingCount = 0;
+    this.placementSaved = null;
+    this.placementLive = null;
+    this.placementSeen = {};
+    this.srs.load([]);
+  }
+
+  /** §12 The server refused this token (401): forget it, keep the account (for the login form) and the data. */
+  private onUnauthorized(token: string): void {
+    if (this.settingsVal.token !== token) return;
+    this.settingsVal = { ...this.settingsVal, token: null };
+    this.statusCache = null;
+    const db = this.db;
+    if (db) {
+      void db.setMeta(META.settings, this.settingsVal).catch((err) => console.warn('[engine] could not store settings', err));
+      void db.meta.delete(META.status).catch(() => undefined);
     }
     this.emit();
   }
 
   /* ───────────── status (/api/status) ───────────── */
 
-  /** Makes sure a status is known: waits (briefly) only when nothing is cached for this code. */
+  /** Makes sure a status is known: waits (briefly) only when nothing is cached for this token. */
   private async ensureStatus(): Promise<void> {
-    const code = this.settingsVal.accessCode;
-    if (!code) return;
+    const token = this.settingsVal.token;
+    if (!token) return;
     const c = this.statusCache;
-    if (c && c.code === code) {
+    if (c && c.token === token) {
       if (this.opts.now() - c.at > STATUS_TTL_MS) void this.refreshStatus();
       return;
     }
@@ -696,15 +825,25 @@ class EngineImpl implements Engine {
   }
 
   private async doRefreshStatus(): Promise<void> {
-    const code = this.settingsVal.accessCode;
-    if (!code) return;
-    const r = await fetchStatus(this.opts.fetch, this.opts.apiBase, code, 3_000);
-    if (code !== this.settingsVal.accessCode) return;
-    if (!r.ok && r.error !== 'unauthorized') return; // offline/server: keep what we had
-    const next: StatusCache = { code, data: r.ok ? r.data : null, at: this.opts.now() };
-    const changed = JSON.stringify(next.data) !== JSON.stringify(this.statusCache?.data ?? null);
+    const token = this.settingsVal.token;
+    if (!token) return;
+    const r = await fetchStatus(this.opts.fetch, this.opts.apiBase, token, 3_000);
+    if (token !== this.settingsVal.token) return;
+    if (!r.ok) {
+      if (r.error === 'unauthorized') this.onUnauthorized(token);
+      return; // offline/server: keep what we had
+    }
+    const next: StatusCache = { token, data: r.data, at: this.opts.now() };
+    let changed = JSON.stringify(next.data) !== JSON.stringify(this.statusCache?.data ?? null);
     this.statusCache = next;
     await this.db?.setMeta(META.status, next).catch(() => undefined);
+    // A fresh copy of the account (the admin may have turned Talk & Speaking on or off).
+    const account = sanitizeAccount(r.data.account);
+    if (account && token === this.settingsVal.token && JSON.stringify(account) !== JSON.stringify(this.settingsVal.account)) {
+      this.settingsVal = { ...this.settingsVal, account };
+      await this.db?.setMeta(META.settings, this.settingsVal).catch(() => undefined);
+      changed = true;
+    }
     if (changed) this.emit();
   }
 
@@ -852,10 +991,36 @@ function sanitizeSettings(s: Settings): Settings {
   out.aiEnabled = out.aiEnabled !== false;
   out.onboarded = !!out.onboarded;
   out.accessCode = typeof out.accessCode === 'string' && out.accessCode.trim() ? out.accessCode.trim() : null;
+  out.token = cleanToken(out.token);
+  out.account = sanitizeAccount(out.account);
+  out.dailyCards = DAILY_CARDS_CHOICES.includes(out.dailyCards) ? out.dailyCards : 50;
   out.name = typeof out.name === 'string' && out.name.trim() ? out.name.trim().slice(0, 40) : null;
   out.wordColors = out.wordColors !== false;
   if (!THEMES.includes(out.theme)) out.theme = 'paper';
   return out;
+}
+
+function cleanToken(t: unknown): string | null {
+  return typeof t === 'string' && t.trim() ? t.trim() : null;
+}
+
+/** A well-formed Account copy (only its own fields), or null. */
+function sanitizeAccount(a: unknown): Account | null {
+  if (!a || typeof a !== 'object') return null;
+  const { id, username, admin, ai } = a as Record<string, unknown>;
+  if (typeof id !== 'string' || !id || typeof username !== 'string' || !username) return null;
+  return { id, username, admin: admin === true, ai: ai === true };
+}
+
+/** Waits for `p` at most `ms` (the work itself keeps going). */
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | undefined> {
+  let t: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    p,
+    new Promise<undefined>((resolve) => {
+      t = setTimeout(() => resolve(undefined), ms);
+    }),
+  ]).finally(() => clearTimeout(t));
 }
 
 function randomId(): string {

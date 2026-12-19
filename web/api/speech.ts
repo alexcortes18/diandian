@@ -1,13 +1,16 @@
 // POST /api/speech?mode=score&ref=…  → SpeechScore (Azure pronunciation assessment)
 // POST /api/speech?mode=stt          → SpeechText
 // Body: WAV, 16 kHz mono 16-bit PCM, ≤ 15 s. Azure Speech short-audio REST, language zh-TW.
-// Limits per upstream attempt (a retry counts too): ≤ 20 calls/min, ≤ 300 calls/day, and audio
-// seconds from the WAV length ≤ SPEECH_DAY_SECONDS (20 min) / SPEECH_MONTH_SECONDS (4.5 h) → 429.
+// Needs a session (`Authorization: Bearer`, 401) of an account with `ai` (403, CONTRACTS §12).
+// Limits per upstream attempt (a retry counts too), global for all users: ≤ 20 calls/min,
+// ≤ 300 calls/day, and audio seconds from the WAV length ≤ SPEECH_DAY_SECONDS (20 min) /
+// SPEECH_MONTH_SECONDS (4.5 h) → 429.
 import type { SpeechScore, SpeechText } from '../src/engine/types.js';
 import { speechConfig, type SpeechConfig } from './_config.js';
-import { BODY_LIMITS, HttpError, handle, ok, readBodyLimited, requireAccess, utcDay, utcMonth, windowRules } from './_guard.js';
+import { BODY_LIMITS, HttpError, handle, ok, readBodyLimited, utcDay, utcMonth, windowRules } from './_guard.js';
 import { retryOnce, UpstreamStatusError } from './_retry.js';
 import { getStore, type Store } from './_store.js';
+import { AI_OFF_MESSAGE, requireUser } from './_users.js';
 
 export const MAX_SECONDS = 15;
 export const SPEECH_PER_DAY = 300;
@@ -178,7 +181,8 @@ export interface SpeechDeps {
 }
 
 export async function handleSpeech(request: Request, deps: SpeechDeps): Promise<Response> {
-  requireAccess(request);
+  const user = await requireUser(request, deps.store, deps.now);
+  if (!user.ai) throw new HttpError('forbidden', AI_OFF_MESSAGE);
   const wav = await readBodyLimited(request, BODY_LIMITS.speech);
   const info = parseWav(wav);
   if (info && info.seconds > MAX_SECONDS + 0.05) throw new HttpError('too-large', `Audio over ${MAX_SECONDS} s.`);

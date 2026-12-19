@@ -1,0 +1,135 @@
+/* §12 Accounts: the sign-in screen, Settings → Account, account dialogs and the Users page (#/admin).
+   Theme tokens only (CONTRACTS §11). */
+
+/* ───────────── sign-in ───────────── */
+.auth { align-items: stretch; justify-content: center; }
+.auth .auth-hero { flex: none; padding: 8px 0 28px; }
+.auth .logo-word { font-size: 62px; letter-spacing: 5px; }
+.auth .hero .name { font-size: 16px; margin-top: 6px; }
+.auth-card {
+  width: 100%; max-width: 420px; margin: 0 auto; background: var(--card); border: 1px solid var(--group-line);
+  border-radius: 24px; padding: 16px 16px 18px;
+}
+.auth-seg { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; border-radius: 14px; background: var(--soft); }
+.auth-seg button { height: 40px; border-radius: 11px; font-size: 15px; font-weight: 600; color: var(--ink2); text-align: center; }
+.auth-seg button[aria-pressed="true"] { background: var(--card); color: var(--ink); box-shadow: inset 0 0 0 1px var(--line); }
+.auth-seg button:disabled { cursor: default; }
+.auth-note {
+  display: flex; gap: 10px; align-items: flex-start; margin-top: 14px; padding: 11px 13px; border-radius: 14px;
+  background: var(--accent-soft); color: var(--ink); font-size: 14px; line-height: 1.4; font-weight: 500;
+}
+.auth-note svg { color: var(--accent); margin-top: 1px; }
+.auth form { margin-top: 16px; }
+.auth-msg { min-height: 20px; margin: 0 2px 12px; font-size: 14px; line-height: 1.4; color: var(--ink2); }
+.auth-msg:empty { min-height: 6px; margin-bottom: 8px; }
+.auth-msg.bad { color: var(--bad); font-weight: 500; }
+.auth-offline { margin-top: 10px; }
+.auth-foot { max-width: 340px; margin: 16px auto 0; text-align: center; font-size: 13px; line-height: 1.45; color: var(--ink3); }
+
+/* fields */
+.af { margin-bottom: 14px; }
+.af-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 6px; }
+.af-label { font-size: 13px; font-weight: 600; color: var(--ink2); }
+.af-in {
+  width: 100%; height: 52px; border-radius: 14px; border: 1.5px solid var(--line); background: var(--card); color: var(--ink);
+  padding: 0 15px; font-size: 17px; font-family: var(--latin); outline: none; transition: border-color .18s ease;
+}
+.af-in::placeholder { color: var(--ink3); }
+.af-in:focus { border-color: var(--accent); }
+.af-in.bad { border-color: var(--bad); }
+.af-in:disabled { color: var(--ink2); }
+.af-pw { position: relative; }
+.af-pw .af-in { padding-right: 52px; }
+.af-eye { position: absolute; top: 4px; right: 4px; width: 44px; height: 44px; border-radius: 11px; display: grid; place-items: center; color: var(--ink3); }
+.af-eye[aria-pressed="true"] { color: var(--accent); }
+.af-msg { margin-top: 6px; font-size: 12.5px; line-height: 1.35; color: var(--ink3); }
+.af-msg.bad { color: var(--bad); font-weight: 500; }
+
+@media (min-width: 760px) {
+  .auth .auth-hero { flex: none; min-height: 0; padding-bottom: 30px; }
+  .auth .logo-word { font-size: 68px; }
+  .auth-card { max-width: 400px; padding: 20px 22px 22px; border-radius: 26px; }
+  .auth .af-in { height: 50px; font-size: 16px; }
+  .auth .af-eye { width: 42px; height: 42px; }
+}
+@media (max-height: 700px) and (max-width: 759px) {
+  .auth .auth-hero { padding-bottom: 16px; }
+  .auth .logo-word { font-size: 48px; }
+}
+
+/* ───────────── Settings → Account ───────────── */
+.acct { justify-content: flex-start; padding: 12px 0; }
+.acct-av {
+  width: 40px; height: 40px; border-radius: 50%; flex: none; display: grid; place-items: center;
+  background: var(--accent-soft); color: var(--accent); font-weight: 700; font-size: 17px;
+}
+.acct-t { min-width: 0; flex: 1; }
+.acct-who { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
+.acct-who b { font-weight: 650; }
+.chip-mini {
+  display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 999px; font-size: 11.5px; font-weight: 650;
+  white-space: nowrap; letter-spacing: .1px;
+}
+.chip-mini.admin { background: var(--accent-soft); color: var(--accent); }
+.chip-mini.ai { background: var(--good-soft); color: var(--good-ink); }
+.acct-row { justify-content: flex-start; text-align: left; }
+.acct-ic { width: 40px; flex: none; display: grid; place-items: center; color: var(--ink2); }
+.acct-l { flex: 1; min-width: 0; }
+.acct-row .v { margin-left: auto; }
+.acct-row.danger, .acct-row.danger .acct-ic { color: var(--bad); }
+
+/* dialogs with a form */
+.confirm.fd { max-width: 400px; }
+.confirm.fd strong { font-weight: 650; color: var(--ink); }
+.fd-fields { margin-top: 16px; }
+.fd-fields .af:last-child { margin-bottom: 0; }
+.fd-err { margin-top: 12px; font-size: 14px; color: var(--bad); font-weight: 500; line-height: 1.4; }
+
+/* ───────────── Users (#/admin) ───────────── */
+.adm { padding: 6px 24px 32px; }
+.adm-sum { font-size: 14px; color: var(--ink2); margin: 4px 2px 12px; }
+.adm-sum b { color: var(--ink); font-weight: 650; }
+.adm-list { list-style: none; display: grid; gap: 10px; }
+.au { background: var(--card); border: 1px solid var(--group-line); border-radius: 18px; padding: 14px 14px 12px; min-width: 0; }
+.au-top { display: flex; gap: 12px; align-items: flex-start; }
+.au-id { min-width: 0; flex: 1; }
+.au-name { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-height: 24px; }
+.au-name b { font-size: 16.5px; font-weight: 650; overflow-wrap: anywhere; }
+.au-you { font-size: 12.5px; color: var(--ink3); font-weight: 500; }
+.au-seen { margin-top: 2px; font-size: 13.5px; color: var(--ink); }
+.au-meta { display: flex; flex-wrap: wrap; gap: 2px 0; margin-top: 1px; font-size: 13px; color: var(--ink2); }
+.au-meta > span:not(:last-child)::after { content: "·"; color: var(--ink3); padding: 0 7px; }
+.au-meta b { font-weight: 650; color: var(--ink); }
+.au-ctl { display: flex; align-items: center; justify-content: space-between; gap: 10px 14px; flex-wrap: wrap; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.au-ai { display: flex; align-items: center; gap: 10px; font-size: 14.5px; cursor: pointer; min-width: 0; }
+.au-ai small { display: block; font-size: 12px; color: var(--ink3); }
+.au-btns { display: flex; gap: 8px; margin-left: auto; }
+.au-btn {
+  display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 12px; border-radius: 10px;
+  background: var(--soft); color: var(--ink); font-size: 13.5px; font-weight: 600; white-space: nowrap;
+}
+.au-btn svg { color: var(--ink2); }
+.au-btn.danger { background: var(--bad-soft); color: var(--bad); }
+.au-btn.danger svg { color: var(--bad); }
+.au.skel { min-height: 112px; display: grid; align-content: start; gap: 10px; }
+.au.skel i { display: block; height: 12px; border-radius: 6px; background: var(--soft); animation: pulse 1.4s ease infinite; }
+.au.skel i:first-child { width: 40%; height: 16px; }
+.au.skel i:nth-child(2) { width: 70%; }
+.au.skel i:nth-child(3) { width: 55%; margin-top: 14px; }
+.adm-empty { display: flex; flex-direction: column; align-items: center; text-align: center; padding: 56px 12px 24px; max-width: 360px; margin: 0 auto; }
+.adm-empty .adm-ic { width: 56px; height: 56px; border-radius: 50%; display: grid; place-items: center; background: var(--tile); color: var(--ink2); margin-bottom: 14px; }
+.adm-empty b { font-size: 18px; font-weight: 650; }
+.adm-empty p { margin: 6px 0 20px; font-size: 14.5px; color: var(--ink2); line-height: 1.45; }
+.adm-empty .btn { max-width: 240px; }
+
+@media (max-width: 759px) {
+  .au-btns { width: 100%; margin-left: 0; }
+  .au-btn { flex: 1; justify-content: center; }
+}
+@media (min-width: 760px) {
+  .adm { padding: 8px 0 40px; }
+  .au { padding: 16px 18px 14px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .au.skel i { animation: none; }
+}

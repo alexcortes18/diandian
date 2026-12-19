@@ -3,7 +3,7 @@ import 'fake-indexeddb/auto';
 import { afterEach, describe, expect, it } from 'vitest';
 import { cleanEvent } from '../../api/sync';
 import { createEngine, type EngineImplementation } from './index';
-import { clock, FakeServer, local, router, uniqueDb, ACCESS_CODE } from './testutil';
+import { clock, FakeServer, local, router, uniqueDb, TOKEN } from './testutil';
 
 const engines: EngineImplementation[] = [];
 afterEach(() => {
@@ -15,7 +15,7 @@ async function makeEngine(server = new FakeServer(), start = local(2026, 12, 18,
   const engine = createEngine({ fetch: router(server), dbName: uniqueDb('integ'), now: c.now, autoSync: false });
   engines.push(engine);
   await engine.init();
-  await engine.setSettings({ accessCode: ACCESS_CODE });
+  await engine.setSettings({ token: TOKEN });
   return { engine, clock: c, server };
 }
 

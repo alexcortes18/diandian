@@ -1,35 +1,36 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { accessCodeOk, envFlag, HttpError, readBodyLimited } from './_guard';
-import { GET as status } from './status';
-import { setStoreForTests } from './_store';
-import { CODE, errorCode, req } from './_testutil';
+import { describe, expect, it } from 'vitest';
+import { clientIp, envFlag, HttpError, legacyCodeOk, readBodyLimited, windowRules } from './_guard';
+import { CODE, req } from './_testutil';
 
-beforeEach(() => {
-  vi.stubEnv('ACCESS_CODE', CODE);
-  setStoreForTests(null);
-});
-afterEach(() => {
-  vi.unstubAllEnvs();
-  setStoreForTests(undefined);
-});
-
-describe('access code', () => {
-  it('401 when missing', async () => {
-    const res = await status(req('/api/status', { code: null }));
-    expect(res.status).toBe(401);
-    expect(await errorCode(res)).toBe('unauthorized');
-  });
-  it('401 when wrong (same length and different length)', async () => {
-    expect((await status(req('/api/status', { code: 'test-access-codX' }))).status).toBe(401);
-    expect((await status(req('/api/status', { code: 'x' }))).status).toBe(401);
-  });
-  it('accepts the right code', async () => {
-    expect((await status(req('/api/status'))).status).toBe(200);
+describe('legacy access code (only for the one-time admin claim)', () => {
+  const env = { ACCESS_CODE: CODE };
+  it('accepts only the exact code', () => {
+    expect(legacyCodeOk(CODE, env)).toBe(true);
+    expect(legacyCodeOk('test-access-codX', env)).toBe(false);
+    expect(legacyCodeOk('x', env)).toBe(false);
+    expect(legacyCodeOk('', env)).toBe(false);
+    expect(legacyCodeOk(undefined, env)).toBe(false);
+    expect(legacyCodeOk(42, env)).toBe(false);
   });
   it('fails closed when ACCESS_CODE is not set', () => {
-    expect(accessCodeOk(req('/api/status'), {})).toBe(false);
-    expect(accessCodeOk(req('/api/status', { code: '' }), { ACCESS_CODE: '' })).toBe(false);
+    expect(legacyCodeOk(CODE, {})).toBe(false);
+    expect(legacyCodeOk('', { ACCESS_CODE: '' })).toBe(false);
   });
+});
+
+describe('clientIp', () => {
+  it('first x-forwarded-for entry, else x-real-ip, else unknown', () => {
+    expect(clientIp(req('/x', { headers: { 'x-forwarded-for': '203.0.113.7, 10.0.0.1' } }))).toBe('203.0.113.7');
+    expect(clientIp(req('/x', { headers: { 'x-real-ip': '2001:db8::1' } }))).toBe('2001:db8::1');
+    expect(clientIp(req('/x'))).toBe('unknown');
+    expect(clientIp(req('/x', { headers: { 'x-forwarded-for': 'a b{c}' } }))).toBe('abc');
+  });
+});
+
+it('windowRules: global, or per user with a scope', () => {
+  const now = Date.UTC(2026, 11, 18, 12);
+  expect(windowRules('sync', now, 30, 3000).map((r) => r.key)).toEqual([`rl:sync:min:${Math.floor(now / 60_000)}`, 'rl:sync:day:2026-12-18']);
+  expect(windowRules('sync', now, 30, 3000, 'u:abc')[1].key).toBe('rl:sync:u:abc:day:2026-12-18');
 });
 
 describe('body limit', () => {

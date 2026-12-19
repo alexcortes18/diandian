@@ -5,25 +5,25 @@ import type { ApiResult, StatusResponse } from './engine/types';
 import { App } from './app';
 import { isOfflineMode } from './ui/auth';
 import { createMockEngine } from './ui/mock-engine';
+import { ALEX, MEI, okStatus, stubApi, type ApiReply } from './ui/testing';
+import { clearStatusCache } from './ui/status';
 import { navigate, parseRoute, routeToHash, type Route } from './ui/router';
 import { getStatus } from './ui/voice';
 
 vi.mock('./ui/voice', async (orig) => ({ ...(await orig<typeof import('./ui/voice')>()), getStatus: vi.fn(), play: vi.fn(async () => undefined), stopAudio: vi.fn() }));
 
-const OK: ApiResult<StatusResponse> = { ok: true, data: { ok: true, version: 'abc1234', configured: { sync: true, speech: false, talk: false }, budget: null } };
-const status = (code: string): ApiResult<StatusResponse> =>
-  code === 'right' ? OK
-  : code === 'offline' ? { ok: false, status: 0, error: { code: 'upstream', message: 'Network error.' } }
-  : code === 'nope404' ? { ok: false, status: 404, error: { code: 'upstream', message: 'Server answered HTTP 404.' } }
-  : { ok: false, status: 401, error: { code: 'unauthorized', message: 'Wrong code' } };
+/** The fake server's /api/status: 'tok-alex' → alex, 'tok-mei' → mei, else 401. */
+const status = (token: string): ApiResult<StatusResponse> =>
+  token === 'tok-alex' ? okStatus(ALEX) : token === 'tok-mei' ? okStatus(MEI) : { ok: false, status: 401, error: { code: 'unauthorized', message: 'Session ended' } };
 
 beforeEach(() => {
   window.scrollTo = () => undefined;
   window.history.replaceState(null, '', '/');
   localStorage.clear();
-  vi.mocked(getStatus).mockImplementation(async (c) => status(c));
+  clearStatusCache();
+  vi.mocked(getStatus).mockImplementation(async (t) => status(t));
 });
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 const flush = () => act(async () => { await new Promise((r) => setTimeout(r, 0)); });
 
@@ -37,6 +37,7 @@ describe('hash routes', () => {
       ['#/talk/night-market', { name: 'talk', scenario: 'night-market' }],
       ['#/progress', { name: 'progress' }],
       ['#/settings', { name: 'settings' }],
+      ['#/admin', { name: 'admin' }],
       ['#/session/review', { name: 'session', mode: 'review' }],
       ['#/word/w00012', { name: 'word', id: 'w00012', say: false }],
       ['#/summary', { name: 'summary' }],
@@ -62,86 +63,109 @@ describe('hash routes', () => {
   });
 });
 
-const typeCode = (code: string) => fireEvent.change(screen.getByLabelText('Access code'), { target: { value: code } });
-const submit = () => act(async () => { fireEvent.submit(screen.getByLabelText('Access code').closest('form')!); });
+const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+const submit = () => act(async () => { fireEvent.submit(screen.getByLabelText('Username').closest('form')!); });
+const submitButton = () => document.querySelector<HTMLButtonElement>('form button[type=submit]')!;
+/** alex / password1 logs in; anything else is a wrong password. */
+const server = () => stubApi(({ path, body }) => {
+  if (path !== '/api/auth') return [404, {}];
+  if (body.action === 'login') return body.username === 'alex' && body.password === 'password1' ? [200, { token: 'tok-alex', account: ALEX }] : [401, { error: { code: 'unauthorized', message: 'Wrong username or password' } }];
+  if (body.action === 'logout') return [200, { account: null }];
+  return [400, { error: { code: 'bad-request', message: 'nope' } }];
+});
 
 describe('Sign-in gate', () => {
-  it('first run shows only the sign-in screen', async () => {
+  it('first run shows only the sign-in screen: Log in, username + password', async () => {
     const engine = createMockEngine({ latency: 0, persist: false });
     render(<App engine={engine} />);
     await flush();
     expect(window.location.hash).toBe('#/welcome');
-    expect(screen.getByLabelText('Access code').getAttribute('type')).toBe('password');
-    expect(screen.getByRole('button', { name: 'Sign in' })).toBeTruthy();
-    expect(screen.queryByText(/Start from zero/)).toBeNull();
+    expect(screen.getByLabelText('Username').getAttribute('autocomplete')).toBe('username');
+    expect(screen.getByLabelText('Password').getAttribute('type')).toBe('password');
+    expect(screen.getByLabelText('Password').getAttribute('autocomplete')).toBe('current-password');
+    expect(submitButton().textContent).toBe('Log in');
     expect(screen.queryByText(/Find my level/)).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Continue offline' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Continue offline/ })).toBeNull();
   });
 
   it('any route while signed out goes to sign-in', async () => {
     window.history.replaceState(null, '', '/#/progress');
     const engine = createMockEngine({ latency: 0, persist: false });
-    await engine.setSettings({ onboarded: true }); // onboarded but no code and not offline → still signed out
+    await engine.setSettings({ onboarded: true }); // onboarded but no token and not offline → still signed out
     render(<App engine={engine} />);
     await flush();
     expect(window.location.hash).toBe('#/welcome');
-    expect(screen.getByRole('button', { name: 'Sign in' })).toBeTruthy();
+    expect(screen.getByLabelText('Username')).toBeTruthy();
   });
 
-  it('wrong code: inline message, stays on sign-in', async () => {
+  it('wrong password: inline message, stays on sign-in', async () => {
+    const api = server();
     const engine = createMockEngine({ latency: 0, persist: false });
     render(<App engine={engine} />);
     await flush();
-    typeCode('wrong');
+    type('Username', 'Alex'); type('Password', 'wrongpass');
     await submit(); await flush();
-    expect(screen.getByText("That code isn't right.")).toBeTruthy();
-    expect(engine.settings().accessCode).toBeNull();
-    expect(engine.settings().onboarded).toBe(false);
-    expect(screen.queryByRole('button', { name: 'Continue offline' })).toBeNull();
+    expect(api.of('/api/auth')[0].body).toEqual({ action: 'login', username: 'alex', password: 'wrongpass' });
+    expect(screen.getByText('Wrong username or password.')).toBeTruthy();
+    expect(engine.settings()).toMatchObject({ token: null, onboarded: false });
+    expect(screen.queryByRole('button', { name: /Continue offline/ })).toBeNull();
   });
 
-  it('empty code does not call the server', async () => {
-    const engine = createMockEngine({ latency: 0, persist: false });
-    render(<App engine={engine} />);
+  it('empty fields do not call the server', async () => {
+    const api = server();
+    render(<App engine={createMockEngine({ latency: 0, persist: false })} />);
     await flush();
     await submit();
-    expect(getStatus).not.toHaveBeenCalled();
+    expect(api.fn).not.toHaveBeenCalled();
+    expect(screen.getByText('Enter a username.')).toBeTruthy();
   });
 
-  it('right code (Enter): saves it, syncs, opens Today', async () => {
+  it('right password: engine.signIn with token + account, opens Home', async () => {
+    server();
     const engine = createMockEngine({ latency: 0, persist: false });
-    const sync = vi.spyOn(engine, 'sync');
+    const signIn = vi.spyOn(engine, 'signIn');
     render(<App engine={engine} />);
     await flush();
-    typeCode('right');
-    await act(async () => { fireEvent.keyDown(screen.getByLabelText('Access code'), { key: 'Enter' }); });
-    await submit(); // jsdom doesn't submit forms on Enter; the browser does
-    await flush(); await flush();
-    expect(getStatus).toHaveBeenCalledWith('right');
-    expect(sync).toHaveBeenCalled();
-    expect(engine.settings()).toMatchObject({ accessCode: 'right', onboarded: true });
+    type('Username', 'alex'); type('Password', 'password1');
+    await submit(); await flush(); await flush();
+    expect(signIn).toHaveBeenCalledWith({ token: 'tok-alex', account: ALEX });
+    expect(engine.settings()).toMatchObject({ token: 'tok-alex', account: ALEX, onboarded: true });
     expect(window.location.hash).toBe('#/today');
     expect(screen.getByRole('heading', { level: 1 }).textContent).toMatch(/Alex/);
   });
 
-  it('offline or no /api: offers Continue offline, which opens Today without a code', async () => {
-    for (const code of ['offline', 'nope404']) {
+  it('server unreachable (offline or no /api): offers Continue offline, which opens Home without a token', async () => {
+    for (const reply of ['down', [404, {}]] as ApiReply[]) {
       cleanup(); localStorage.clear(); window.history.replaceState(null, '', '/');
+      stubApi(() => reply);
       const engine = createMockEngine({ latency: 0, persist: false });
       render(<App engine={engine} />);
       await flush();
-      typeCode(code);
+      type('Username', 'alex'); type('Password', 'password1');
       await submit(); await flush();
-      expect(screen.getByText(/Can't reach the server/)).toBeTruthy();
-      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Continue offline' })); });
+      expect(screen.getByText(/Can’t reach the server/)).toBeTruthy();
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Continue offline/ })); });
       await flush(); await flush();
-      expect(engine.settings()).toMatchObject({ accessCode: null, onboarded: true });
+      expect(engine.settings()).toMatchObject({ token: null, onboarded: true });
       expect(isOfflineMode()).toBe(true);
       expect(window.location.hash).toBe('#/today');
     }
   });
 
-  it('Settings: offline shows "Not signed in · Sign in"; signed in shows Sign out with a confirm', async () => {
+  it('a 401 from /api/status ends the session: sign-in opens with the username filled in', async () => {
+    const engine = createMockEngine({ latency: 0, persist: false });
+    await engine.setSettings({ onboarded: true, token: 'expired', account: ALEX });
+    window.history.replaceState(null, '', '/#/settings');
+    render(<App engine={engine} />);
+    await flush(); await flush();
+    expect(engine.settings()).toMatchObject({ token: null, account: ALEX });
+    expect(window.location.hash).toBe('#/welcome');
+    expect(screen.getByText('Your session ended. Log in again.')).toBeTruthy();
+    expect((screen.getByLabelText('Username') as HTMLInputElement).value).toBe('alex');
+  });
+
+  it('Settings: offline shows "Not signed in · Log in"; signed in shows Sign out with a confirm', async () => {
+    const api = server();
     const engine = createMockEngine({ latency: 0, persist: false });
     localStorage.setItem('diandian.offline', '1');
     await engine.setSettings({ onboarded: true });
@@ -149,24 +173,28 @@ describe('Sign-in gate', () => {
     render(<App engine={engine} />);
     await flush();
     expect(screen.getByText('Not signed in')).toBeTruthy();
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Sign in' })); });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Log in' })); });
     await flush();
     expect(window.location.hash).toBe('#/welcome');
     expect(isOfflineMode()).toBe(false);
 
-    typeCode('right');
+    type('Username', 'alex'); type('Password', 'password1');
     await submit(); await flush(); await flush();
     await act(async () => navigate('#/settings'));
     await flush();
-    expect(screen.getByText('Signed in')).toBeTruthy();
+    expect(screen.getByText(/Signed in as/).textContent).toBe('Signed in as alex');
+    const signOut = vi.spyOn(engine, 'signOut');
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Sign out' })); });
-    expect(screen.getByRole('alertdialog')).toBeTruthy();
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect(screen.getByText("Your progress stays in your account; this device's copy is removed.")).toBeTruthy();
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Cancel' })); });
-    expect(engine.settings().accessCode).toBe('right');
+    expect(engine.settings().token).toBe('tok-alex');
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Sign out' })); });
     await act(async () => { fireEvent.click(screen.getAllByRole('button', { name: 'Sign out' }).at(-1)!); });
-    await flush();
-    expect(engine.settings()).toMatchObject({ accessCode: null, onboarded: false });
+    await flush(); await flush();
+    expect(api.of('/api/auth').at(-1)).toMatchObject({ body: { action: 'logout' }, auth: 'Bearer tok-alex' });
+    expect(signOut).toHaveBeenCalled();
+    expect(engine.settings()).toMatchObject({ token: null, account: null, onboarded: false });
     expect(window.location.hash).toBe('#/welcome');
   });
 });
@@ -174,7 +202,7 @@ describe('Sign-in gate', () => {
 describe('App routing', () => {
   it('signed in: Today, then tabs and a session by hash', async () => {
     const engine = createMockEngine({ latency: 0, persist: false });
-    await engine.setSettings({ onboarded: true, accessCode: 'right' });
+    await engine.setSettings({ onboarded: true, token: 'tok-alex', account: ALEX });
     render(<App engine={engine} />);
     await flush(); await flush();
     expect(screen.getByRole('heading', { level: 1 }).textContent).toMatch(/Alex/);
@@ -199,7 +227,7 @@ describe('App routing', () => {
 describe('§11 navigation: Home, the Cards tab, no side panel', () => {
   const signedIn = async () => {
     const engine = createMockEngine({ latency: 0, persist: false });
-    await engine.setSettings({ onboarded: true, accessCode: 'right' });
+    await engine.setSettings({ onboarded: true, token: 'tok-alex', account: ALEX });
     return engine;
   };
   /** Pretends the window is `width` px wide for `min-width` media queries. */
@@ -254,7 +282,7 @@ describe('§11 navigation: Home, the Cards tab, no side panel', () => {
 describe('Level test', () => {
   it('Today offers the test → Level page → Test all: every item kind, results, back to the Level page', async () => {
     const engine = createMockEngine({ latency: 0, persist: false, speech: false });
-    await engine.setSettings({ onboarded: true, accessCode: 'right' });
+    await engine.setSettings({ onboarded: true, token: 'tok-alex', account: ALEX });
     window.history.replaceState(null, '', '/#/today');
     render(<App engine={engine} />);
     await flush(); await flush();
@@ -317,7 +345,7 @@ describe('Level test', () => {
 
   it('a per-skill retest from the Level page covers only that skill', async () => {
     const engine = createMockEngine({ latency: 0, persist: false, speech: false });
-    await engine.setSettings({ onboarded: true, accessCode: 'right' });
+    await engine.setSettings({ onboarded: true, token: 'tok-alex', account: ALEX });
     window.history.replaceState(null, '', '/#/level');
     render(<App engine={engine} />);
     await flush(); await flush();
@@ -338,7 +366,7 @@ describe('Level test', () => {
 
   it('close = pause (with confirm); the Level page and Today then offer Resume', async () => {
     const engine = createMockEngine({ latency: 0, persist: false, speech: false });
-    await engine.setSettings({ onboarded: true, accessCode: 'right' });
+    await engine.setSettings({ onboarded: true, token: 'tok-alex', account: ALEX });
     window.history.replaceState(null, '', '/#/placement');
     render(<App engine={engine} />);
     await flush(); await flush();
@@ -359,7 +387,7 @@ describe('Level test', () => {
   it('shows a calm error while the engine has no level test yet', async () => {
     const engine = createMockEngine({ latency: 0, persist: false });
     engine.placement = async () => { throw new Error('The level test is not built yet.'); };
-    await engine.setSettings({ onboarded: true, accessCode: 'right' });
+    await engine.setSettings({ onboarded: true, token: 'tok-alex', account: ALEX });
     window.history.replaceState(null, '', '/#/placement');
     render(<App engine={engine} />);
     await flush(); await flush();

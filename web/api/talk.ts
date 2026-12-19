@@ -1,7 +1,9 @@
 // POST /api/talk — one learner message → one short reply + one gentle correction.
 // Claude Haiku 5.5 on Azure Foundry. Guardrails (CONTRACTS §4, all enforced here on the server):
+//   • A session (`Authorization: Bearer`, 401) of an account with `ai` (403, CONTRACTS §12).
 //   • AI_ENABLED=false → 503. Missing keys or store → 503 (fail closed).
-//   • ≤ 40 learner messages per chatId, ≤ 200 per day, ≤ 10 per minute → 429.
+//   • ≤ 40 learner messages per chat (per user + chatId), ≤ 200 per day and ≤ 10 per minute
+//     for all users together (the AI limits stay global, §12) → 429.
 //   • Monthly cap AI_CAP_USD (default $2): before any call, the worst case of this message
 //     (both calls, both possible attempts, every max_token used) is reserved atomically; if
 //     spent + worst case would pass the cap → 402. After the calls, the reservation is
@@ -14,11 +16,12 @@ import { AnthropicFoundry } from '@anthropic-ai/foundry-sdk';
 import type { LevelIndex, TalkRequest, TalkResponse } from '../src/engine/types.js';
 import { budgetInfo, capMicroFromEnv, costMicro, inputTokenBound, SPENT_TTL_SEC, spentKey, worstCaseMicro, type TokenUsage } from './_budget.js';
 import { aiEnabled, talkKeys, type TalkConfig } from './_config.js';
-import { BODY_LIMITS, HttpError, handle, minuteBucket, ok, readJsonLimited, requireAccess, utcDay } from './_guard.js';
+import { BODY_LIMITS, HttpError, handle, minuteBucket, ok, readJsonLimited, utcDay } from './_guard.js';
 import { correctionSystemPrompt, correctionUserText, parseCorrection, replySystemPrompt } from './_prompts.js';
 import { retryOnce } from './_retry.js';
 import { findScenario } from './_scenarios.js';
 import { getStore, type Store } from './_store.js';
+import { AI_OFF_MESSAGE, requireUser } from './_users.js';
 
 export const REPLY_MAX_TOKENS = 300;
 export const CORRECTION_MAX_TOKENS = 200;
@@ -161,6 +164,9 @@ export { callBound };
 
 /* ───────────── handler ───────────── */
 
+/** Per-chat message counter; chat ids are the client's, so it is per user too. */
+export const talkChatKey = (userId: string, chatId: string) => `talk:chat:${userId}:${chatId}`;
+
 export interface TalkDeps {
   store: Store | null;
   keys: TalkConfig | null;
@@ -180,7 +186,8 @@ function failedAttemptCost(err: unknown, worst: number): number {
 }
 
 export async function handleTalk(request: Request, deps: TalkDeps): Promise<Response> {
-  requireAccess(request);
+  const user = await requireUser(request, deps.store, deps.now);
+  if (!user.ai) throw new HttpError('forbidden', AI_OFF_MESSAGE);
   const body = await readJsonLimited(request, BODY_LIMITS.talk);
   if (!deps.enabled) throw new HttpError('not-configured', 'Talk is turned off on the server (AI_ENABLED=false).');
   if (!deps.keys || !deps.store) throw new HttpError('not-configured', 'Talk needs the AI key.');
@@ -190,7 +197,7 @@ export async function handleTalk(request: Request, deps: TalkDeps): Promise<Resp
 
   // 429: per chat, per minute, per day. Atomic: either all counters move or none.
   if (req.userCount > limits.perChat) throw new HttpError('limit', `A chat has at most ${limits.perChat} learner messages.`);
-  const chatKey = `talk:chat:${req.chatId}`;
+  const chatKey = talkChatKey(user.id, req.chatId);
   const rules = [
     { key: chatKey, limit: limits.perChat, ttlSec: 30 * 86_400, message: `A chat has at most ${limits.perChat} learner messages.` },
     { key: `talk:min:${minuteBucket(deps.now)}`, limit: limits.perMinute, ttlSec: 120, message: `At most ${limits.perMinute} messages per minute.` },

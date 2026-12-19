@@ -1,8 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import type { AnswerEvent, SyncResponse } from '../src/engine/types';
-import { cleanEvent, handleSync, PAGE } from './sync';
+import { cleanEvent, handleSync, LOG_CAP, PAGE, SYNC_GLOBAL_PER_MIN, SYNC_PER_MIN } from './sync';
 import { MemoryStore } from './_store';
-import { CODE, errorCode, req } from './_testutil';
+import { defaultUser, errorCode, makeUser, req } from './_testutil';
+import { userLog } from './_users';
 
 const NOW = Date.UTC(2026, 11, 18, 12);
 let counter = 0;
@@ -10,21 +11,25 @@ function ev(deviceId: string, extra: Partial<AnswerEvent> = {}): AnswerEvent {
   counter++;
   return { id: `${(NOW + counter).toString(36)}-${deviceId}-${counter}`, deviceId, ts: NOW + counter, cardId: 'w00012:recog', kind: 'review', grade: 3, ms: 4200, ex: 'flip', ...extra };
 }
-async function sync(store: MemoryStore | null, deviceId: string, cursor: string | null, events: unknown[], code?: string | null) {
-  const res = await handleSync(req('/api/sync', { json: { deviceId, cursor, events }, code }), store, NOW).catch((e: { toResponse(): Response }) => e.toResponse());
+/** Syncs as the store's default user unless `token` is given (null = no token). */
+async function sync(store: MemoryStore | null, deviceId: string, cursor: string | null, events: unknown[], token?: string | null) {
+  const t = token === undefined ? (store ? (await defaultUser(store)).token : 'A'.repeat(43)) : token;
+  const res = await handleSync(req('/api/sync', { json: { deviceId, cursor, events }, token: t }), store, NOW).catch((e: { toResponse(): Response }) => e.toResponse());
   return res;
+}
+/** The default user's log. */
+async function logOf(store: MemoryStore) {
+  return userLog((await defaultUser(store)).id);
 }
 async function data(res: Response): Promise<SyncResponse> {
   expect(res.status).toBe(200);
   return (await res.json()) as SyncResponse;
 }
 
-beforeEach(() => vi.stubEnv('ACCESS_CODE', CODE));
-afterEach(() => vi.unstubAllEnvs());
-
 describe('guards', () => {
-  it('401 without the code', async () => {
+  it('401 without a token or with an unknown one', async () => {
     expect((await sync(new MemoryStore(), 'A', null, [], null)).status).toBe(401);
+    expect((await sync(new MemoryStore(), 'A', null, [], 'B'.repeat(43))).status).toBe(401);
   });
   it('503 when no store is configured', async () => {
     const res = await sync(null, 'A', null, []);
@@ -38,7 +43,9 @@ describe('guards', () => {
   });
   it('413 for a body over 3 MB', async () => {
     const big = { deviceId: 'A', cursor: null, events: [], pad: 'x'.repeat(3_100_000) };
-    const res = await handleSync(req('/api/sync', { json: big }), new MemoryStore(), NOW).catch((e: { toResponse(): Response }) => e.toResponse());
+    const store = new MemoryStore();
+    const { token } = await defaultUser(store);
+    const res = await handleSync(req('/api/sync', { json: big, token }), store, NOW).catch((e: { toResponse(): Response }) => e.toResponse());
     expect(res.status).toBe(413);
   });
   it('a malformed event is rejected on its own; the valid ones are stored', async () => {
@@ -48,11 +55,13 @@ describe('guards', () => {
     const r = await data(await sync(store, 'A', null, [good, bad, { junk: true }]));
     expect(r.accepted).toBe(1);
     expect(r.rejected).toEqual([{ id: bad.id, reason: 'bad cardId' }, { id: '', reason: 'bad id' }]);
-    expect((await store.readLog('events', 0, 10)).items.map((x) => JSON.parse(x).id)).toEqual([good.id]);
+    expect((await store.readLog(await logOf(store), 0, 10)).items.map((x) => JSON.parse(x).id)).toEqual([good.id]);
   });
   it('400 only when the body itself is malformed', async () => {
-    expect((await handleSync(req('/api/sync', { json: { deviceId: 'A', cursor: null, events: 'x' } }), new MemoryStore(), NOW).catch((e: { toResponse(): Response }) => e.toResponse())).status).toBe(400);
-    expect((await handleSync(req('/api/sync', { json: [] }), new MemoryStore(), NOW).catch((e: { toResponse(): Response }) => e.toResponse())).status).toBe(400);
+    const store = new MemoryStore();
+    const { token } = await defaultUser(store);
+    expect((await handleSync(req('/api/sync', { json: { deviceId: 'A', cursor: null, events: 'x' }, token }), store, NOW).catch((e: { toResponse(): Response }) => e.toResponse())).status).toBe(400);
+    expect((await handleSync(req('/api/sync', { json: [], token }), store, NOW).catch((e: { toResponse(): Response }) => e.toResponse())).status).toBe(400);
   });
   it('rejects timestamps before 2026 or more than a day ahead of the server', async () => {
     const store = new MemoryStore();
@@ -63,15 +72,77 @@ describe('guards', () => {
     const r = await data(await sync(store, 'A', null, [old, future, soon, huge]));
     expect(r.rejected.map((x) => x.id)).toEqual([old.id, future.id, huge.id]);
     expect(r.accepted).toBe(1);
-    expect((await store.readLog('events', 0, 10)).length).toBe(1);
+    expect((await store.readLog(await logOf(store), 0, 10)).length).toBe(1);
   });
   it('400 for a bad cursor', async () => {
     expect((await sync(new MemoryStore(), 'A', 'garbage', [])).status).toBe(400);
   });
-  it('429 after 30 syncs in a minute', async () => {
+  it(`429 after ${SYNC_PER_MIN} syncs in a minute, per user`, async () => {
     const store = new MemoryStore(() => NOW);
-    for (let i = 0; i < 30; i++) expect((await sync(store, 'A', null, [])).status).toBe(200);
+    for (let i = 0; i < SYNC_PER_MIN; i++) expect((await sync(store, 'A', null, [])).status).toBe(200);
     expect((await sync(store, 'A', null, [])).status).toBe(429);
+    // another user is not affected
+    const other = await makeUser(store);
+    expect((await sync(store, 'A', null, [], other.token)).status).toBe(200);
+  });
+  it(`429 for everyone after ${SYNC_GLOBAL_PER_MIN} syncs in a minute (global cap)`, async () => {
+    const store = new MemoryStore(() => NOW);
+    const users = await Promise.all(Array.from({ length: Math.ceil(SYNC_GLOBAL_PER_MIN / SYNC_PER_MIN) + 1 }, () => makeUser(store, { now: NOW })));
+    let ok = 0;
+    for (let i = 0; i < SYNC_GLOBAL_PER_MIN; i++) {
+      const res = await sync(store, 'A', null, [], users[i % users.length].token);
+      if (res.status === 200) ok++;
+    }
+    expect(ok).toBe(SYNC_GLOBAL_PER_MIN);
+    const fresh = await makeUser(store, { now: NOW });
+    const res = await sync(store, 'A', null, [], fresh.token);
+    expect(res.status).toBe(429);
+    expect(((await res.json()) as { error: { message: string } }).error.message).toMatch(/busy/);
+  });
+});
+
+describe('accounts', () => {
+  it('user A never sees user B’s events, in either direction', async () => {
+    const store = new MemoryStore();
+    const a = await makeUser(store);
+    const b = await makeUser(store);
+    const aEvents = [ev('A1'), ev('A1')];
+    const bEvents = [ev('B1')];
+    await data(await sync(store, 'A1', null, aEvents, a.token));
+    await data(await sync(store, 'B1', null, bEvents, b.token));
+    // a second device of each user only gets its own user's events
+    const a2 = await data(await sync(store, 'A2', null, [], a.token));
+    const b2 = await data(await sync(store, 'B2', null, [], b.token));
+    expect(a2.events.map((e) => e.id)).toEqual(aEvents.map((e) => e.id));
+    expect(b2.events.map((e) => e.id)).toEqual(bEvents.map((e) => e.id));
+    expect((await store.readLog(userLog(a.id), 0, 10)).length).toBe(2);
+    expect((await store.readLog(userLog(b.id), 0, 10)).length).toBe(1);
+    expect((await store.readLog('events', 0, 10)).length).toBe(0);
+  });
+
+  it('the same event id from two users is stored for each (logs are separate)', async () => {
+    const store = new MemoryStore();
+    const a = await makeUser(store);
+    const b = await makeUser(store);
+    const e = ev('X');
+    expect((await data(await sync(store, 'X', null, [e], a.token))).accepted).toBe(1);
+    expect((await data(await sync(store, 'X', null, [e], b.token))).accepted).toBe(1);
+    expect((await store.readLog(userLog(b.id), 0, 10)).length).toBe(1);
+  });
+
+  it(`a user's log holds at most ${LOG_CAP.toLocaleString('en')} events; the rest are rejected with "log full"`, async () => {
+    const store = new MemoryStore();
+    const log = await logOf(store);
+    const filler = Array.from({ length: LOG_CAP - 1 }, (_, i) => ({ id: `f${i}`, value: '{}' }));
+    await store.appendLog(log, filler);
+    const [e1, e2, e3] = [ev('A'), ev('A'), ev('A')];
+    const r = await data(await sync(store, 'A', null, [e1, e2]));
+    expect(r.rejected).toEqual([{ id: e2.id, reason: 'log full' }]);
+    expect(r.accepted).toBe(1);
+    // a retry of a stored event is still fine; new ones are refused
+    const again = await data(await sync(store, 'A', null, [e1, e3]));
+    expect(again.rejected).toEqual([{ id: e3.id, reason: 'log full' }]);
+    expect((await store.readLog(log, 0, 1)).length).toBe(LOG_CAP);
   });
 });
 
@@ -131,7 +202,7 @@ describe('merge between two devices', () => {
     await data(await sync(store, 'A', null, batch));
     const again = await data(await sync(store, 'A', null, [...batch, batch[0]])); // retry + dup in one request
     expect(again.accepted).toBe(4);
-    expect((await store.readLog('events', 0, 100)).length).toBe(3);
+    expect((await store.readLog(await logOf(store), 0, 100)).length).toBe(3);
     const b = await data(await sync(store, 'B', null, []));
     expect(b.events).toHaveLength(3);
   });
@@ -156,7 +227,7 @@ describe('store epoch', () => {
     await data(await sync(store, 'B', null, [ev('B'), ev('B')]));
     const r = await data(await sync(store, 'A', r1.cursor, [ev('A')]));
     expect(r).toMatchObject({ reset: true, events: [], accepted: 0, rejected: [], more: false });
-    expect((await store.readLog('events', 0, 10)).length).toBe(2);
+    expect((await store.readLog(await logOf(store), 0, 10)).length).toBe(2);
     // starting over from null works and returns everything
     const again = await data(await sync(store, 'A', null, []));
     expect(again.reset).toBe(false);

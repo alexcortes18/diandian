@@ -2,12 +2,14 @@ import 'fake-indexeddb/auto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { handleSync } from '../../api/sync';
 import { handle } from '../../api/_guard';
-import { MemoryStore } from '../../api/_store';
+import { KEYS, MemoryStore, type Store } from '../../api/_store';
+import { makeUser, type TestUser } from '../../api/_testutil';
+import { LEGACY_LOG, SESSION_TTL_SEC, tokenHash, userLog } from '../../api/_users';
 import { EngineDB } from './db';
 import { createEngine, type EngineImplementation } from './index';
 import type { SrsState } from './srs';
 import { BACKOFF_BASE_MS } from './sync';
-import { ACCESS_CODE, clock, ev, FakeServer, local, router, uniqueDb } from './testutil';
+import { TOKEN, clock, ev, FakeServer, local, router, uniqueDb } from './testutil';
 import type { Card, CardId, Outcome, SyncResponse } from './types';
 
 const MIN = 60_000;
@@ -31,7 +33,7 @@ async function device(server: FakeServer | null, c: ReturnType<typeof clock>, db
   const engine = createEngine({ fetch: net, dbName, now: c.now, autoSync, random: () => 0.5 });
   engines.push(engine);
   await engine.init();
-  await engine.setSettings({ accessCode: ACCESS_CODE });
+  await engine.setSettings({ token: TOKEN });
   return {
     engine,
     dbName,
@@ -236,21 +238,22 @@ describe('sync client', () => {
     expect((await a.engine.sync()).error).toBe('not-configured');
   });
 
-  it('401: reports unauthorized, stops automatic syncs until the code changes', async () => {
+  it('401: reports unauthorized, forgets the token, no automatic syncs until a new one is set', async () => {
     const server = new FakeServer();
     const c = clock(local(2026, 12, 18, 9));
     const a = await device(server, c);
-    await a.engine.setSettings({ accessCode: 'wrong' });
+    await a.engine.setSettings({ token: 'wrong' });
     const r = await a.engine.sync();
     expect(r).toMatchObject({ ok: false, error: 'unauthorized' });
+    expect(a.engine.settings().token).toBeNull();
     const n = server.calls.length;
     c.advance(DAY);
     expect(await a.engine.internals.sync!.auto()).toBeNull();
     expect(server.calls.length).toBe(n);
-    await a.engine.setSettings({ accessCode: ACCESS_CODE });
+    await a.engine.setSettings({ token: TOKEN });
     expect((await a.engine.internals.sync!.auto())!.ok).toBe(true);
 
-    await a.engine.setSettings({ accessCode: null });
+    await a.engine.setSettings({ token: null });
     expect((await a.engine.sync()).error).toBe('unauthorized');
   });
 
@@ -265,7 +268,7 @@ describe('sync client', () => {
     const e = createEngine({ fetch: garbage, dbName: uniqueDb('g'), now: c.now, autoSync: false });
     engines.push(e);
     await e.init();
-    await e.setSettings({ accessCode: 'x' });
+    await e.setSettings({ token: 'x' });
     expect((await e.sync()).error).toBe('server');
     const plan = await e.today(); // status fetch fails quietly
     expect(plan.steps[2].available).toBe(false);
@@ -301,17 +304,18 @@ describe('sync client', () => {
 });
 
 describe('against the real /api/sync handler', () => {
-  /** A network whose /api/sync is the real handler over a swappable MemoryStore. */
-  function realServer(c: ReturnType<typeof clock>) {
-    const srv = { store: new MemoryStore(), skewMs: 0, calls: 0, forceReset: false };
+  /** A network whose /api/sync is the real handler over a swappable MemoryStore, with one real account (§12). */
+  async function realServer(c: ReturnType<typeof clock>) {
+    const store: Store = new MemoryStore();
+    const user = await makeUser(store, { ai: true, now: c.now() });
+    const srv = { store, user, skewMs: 0, calls: 0, forceReset: false };
     const net = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.includes('/api/sync')) {
         srv.calls++;
         if (srv.forceReset) return Response.json({ cursor: 'c2.x.0', events: [], more: false, accepted: 0, rejected: [], reset: true, serverTime: c.now() });
-        const headers = new Headers(init!.headers);
-        headers.set('x-access-code', ACCESS_CODE);
-        const req = new Request('https://x.test/api/sync', { method: 'POST', headers, body: init!.body as string });
+        // the engine's own headers (Authorization: Bearer <the session token>)
+        const req = new Request('https://x.test/api/sync', { method: 'POST', headers: new Headers(init!.headers), body: init!.body as string });
         // fresh minute per call: stay clear of the 30/min sync limit
         return handle(() => handleSync(req, srv.store, c.now() + srv.skewMs + srv.calls * 61_000));
       }
@@ -319,11 +323,29 @@ describe('against the real /api/sync handler', () => {
     }) as typeof fetch;
     return { srv, net };
   }
-  async function dev(net: typeof fetch, c: ReturnType<typeof clock>) {
+  /** The same account and session in a new store whose logs are gone (Upstash wiped, accounts restored). */
+  async function logsWiped(old: Store, user: TestUser, now: number): Promise<Store> {
+    const store = new MemoryStore();
+    const record = (await old.get(KEYS.user(user.username)))!;
+    const made = await store.createAccount({
+      username: user.username,
+      id: user.id,
+      record,
+      adminRecord: record,
+      maxUsers: 1_000,
+      claim: false,
+      legacyLog: LEGACY_LOG,
+      log: userLog(user.id),
+    });
+    expect(made.status).toBe('ok');
+    await store.createSession(user.id, tokenHash(user.token), JSON.stringify({ uid: user.id, created: now }), SESSION_TTL_SEC);
+    return store;
+  }
+  async function dev(srv: { user: TestUser }, net: typeof fetch, c: ReturnType<typeof clock>) {
     const e = createEngine({ fetch: net, dbName: uniqueDb('real'), now: c.now, autoSync: false, random: () => 0.5 });
     engines.push(e);
     await e.init();
-    await e.setSettings({ accessCode: ACCESS_CODE });
+    await e.setSettings({ token: srv.user.token });
     return e;
   }
   async function learn(e: EngineImplementation, n: number) {
@@ -338,12 +360,11 @@ describe('against the real /api/sync handler', () => {
   const pendingCount = (e: EngineImplementation) => e.internals.db!.events.where('pending').equals(1).count();
 
   it('stores per-event: a rejected event is marked sent (with a warning) and never blocks the rest', async () => {
-    vi.stubEnv('ACCESS_CODE', ACCESS_CODE);
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const c = clock(local(2026, 12, 18, 9));
-    const { srv, net } = realServer(c);
-    const a = await dev(net, c);
-    const b = await dev(net, c);
+    const { srv, net } = await realServer(c);
+    const a = await dev(srv, net, c);
+    const b = await dev(srv, net, c);
     await learn(a, 2);
     await a.internals.db!.events.put({ id: 'zzbad-a-1', deviceId: a.internals.deviceId, ts: c.now(), cardId: 'w00001:recog', kind: 'review', grade: 0 as never, pending: 1 });
     const r = await a.sync();
@@ -355,24 +376,22 @@ describe('against the real /api/sync handler', () => {
     expect(srv.calls).toBe(calls + 1);
     expect((await b.sync()).pulled).toBe(2);
     warn.mockRestore();
-    vi.unstubAllEnvs();
   });
 
   it('store reset: every device re-uploads its full history and they converge', async () => {
-    vi.stubEnv('ACCESS_CODE', ACCESS_CODE);
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const c = clock(local(2026, 12, 18, 9));
-    const { srv, net } = realServer(c);
-    const a = await dev(net, c);
-    const b = await dev(net, c);
+    const { srv, net } = await realServer(c);
+    const a = await dev(srv, net, c);
+    const b = await dev(srv, net, c);
     await learn(a, 4);
     await learn(b, 2);
     await a.sync(); await b.sync(); await a.sync();
     expect(a.internals.srs.size).toBe(6);
 
-    srv.store = new MemoryStore(); // Upstash database wiped / replaced
+    srv.store = await logsWiped(srv.store, srv.user, c.now()); // the account's log wiped (Upstash restored without it)
     // A third device writes into the new store first (its events sit past the old cursors).
-    const x = await dev(net, c);
+    const x = await dev(srv, net, c);
     await learn(x, 7);
     await x.sync();
 
@@ -383,34 +402,30 @@ describe('against the real /api/sync handler', () => {
     expect(await pendingCount(b)).toBe(0);
     expect((await a.sync()).ok).toBe(true);
 
-    const fresh = await dev(net, c); // new phone
+    const fresh = await dev(srv, net, c); // new phone
     expect((await fresh.sync()).pulled).toBe(13);
     for (const e of [a, b, x]) await e.sync();
     const snap = cardsSnapshot(fresh.internals.srs);
     for (const e of [a, b, x]) expect(cardsSnapshot(e.internals.srs)).toBe(snap);
     warn.mockRestore();
-    vi.unstubAllEnvs();
   });
 
   it('at most one reset per sync() call', async () => {
-    vi.stubEnv('ACCESS_CODE', ACCESS_CODE);
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const c = clock(local(2026, 12, 18, 9));
-    const { srv, net } = realServer(c);
-    const a = await dev(net, c);
+    const { srv, net } = await realServer(c);
+    const a = await dev(srv, net, c);
     srv.forceReset = true;
     expect(await a.sync()).toMatchObject({ ok: false, error: 'server' });
     expect(srv.calls).toBe(2);
     warn.mockRestore();
-    vi.unstubAllEnvs();
   });
 
   it('a server clock more than a day away surfaces as error "server" (events still sync)', async () => {
-    vi.stubEnv('ACCESS_CODE', ACCESS_CODE);
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const c = clock(local(2026, 12, 18, 9));
-    const { srv, net } = realServer(c);
-    const a = await dev(net, c);
+    const { srv, net } = await realServer(c);
+    const a = await dev(srv, net, c);
     await learn(a, 2);
     srv.skewMs = -3 * DAY; // this device is 3 days ahead
     const r = await a.sync();
@@ -421,7 +436,6 @@ describe('against the real /api/sync handler', () => {
     srv.skewMs = 0;
     expect((await a.sync()).ok).toBe(true);
     warn.mockRestore();
-    vi.unstubAllEnvs();
   });
 });
 

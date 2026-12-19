@@ -65,4 +65,10 @@ export const META = {
   placement: 'placement',
   /** Sentence ids used by level tests on this device → ms epoch (not served again for 30 days). */
   placementSeen: 'placementSeen',
+  /** §12 Whose data this device holds: an account id, 'offline' (practised without an account) or
+   *  'legacy' (the old access-code data). Unset = nobody's yet. */
+  owner: 'owner',
 } as const;
+
+/** §12 Meta rows that survive a wipe (sign-out, or signing in as someone else): device identity only. */
+export const META_KEPT_ON_WIPE: readonly string[] = [META.deviceId, META.counter];

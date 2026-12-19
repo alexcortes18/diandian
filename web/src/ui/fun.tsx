@@ -2,6 +2,7 @@
 // CSS / Web Animations only; everything calm and off with reduced motion.
 import { useEffect, useRef, useState } from 'react';
 import { useMedia } from './media';
+import { Icon } from './icons';
 
 /* ───────────── motion ───────────── */
 
@@ -102,19 +103,23 @@ export function Confetti({ count = 28 }: { count?: number }) {
 
 /* ───────────── daily ring ───────────── */
 
-/** Minutes done of the daily goal, as an indigo ring. */
-export function DailyRing({ done, total, size = 96 }: { done: number; total: number; size?: number }) {
+/** The daily goal (§12: cards answered today of `Settings.dailyCards`) as an indigo ring. Past the goal the ring stays
+ *  full, turns green and gets a small check: "74 of 50 cards" is fine. */
+export function DailyRing({ done, total, size = 96, unit = 'cards' }: { done: number; total: number; size?: number; unit?: string }) {
   const r = size / 2 - 7;
   const c = 2 * Math.PI * r;
   const f = total > 0 ? Math.max(0, Math.min(1, done / total)) : 0;
+  const met = total > 0 && done >= total;
   return (
-    <div className="ck-ring" style={{ width: size, height: size }} role="img" aria-label={`${done} of ${total} minutes today`}>
+    <div className={`ck-ring${met ? ' met' : ''}`} style={{ width: size, height: size }} role="img"
+      aria-label={`${done} of ${total} ${unit} today${met ? ', goal reached' : ''}`}>
       <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden="true">
         <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="var(--track)" strokeWidth="8" />
-        <circle className="arc" cx={size / 2} cy={size / 2} r={r} fill="none" stroke="var(--accent)" strokeWidth="8" strokeLinecap="round"
+        <circle className="arc" cx={size / 2} cy={size / 2} r={r} fill="none" stroke={met ? 'var(--good)' : 'var(--accent)'} strokeWidth="8" strokeLinecap="round"
           strokeDasharray={c} strokeDashoffset={c * (1 - f)} transform={`rotate(-90 ${size / 2} ${size / 2})`} />
       </svg>
-      <div className="in"><b className="num">{done}</b><small>of {total} min</small></div>
+      <div className="in"><b className="num">{done}</b><small>of {total} {unit}</small></div>
+      {met && <span className="ring-met" title="Goal reached" aria-hidden="true"><Icon name="check" size={13} stroke={3.2} /></span>}
     </div>
   );
 }

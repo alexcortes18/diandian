@@ -195,8 +195,15 @@ export interface Settings {
   aiEnabled: boolean;
   /** Playback rate for audio. Default 1. */
   audioRate: 1 | 0.8;
-  /** Personal access code, sent as `X-Access-Code` to /api/*. Device-local, never synced. */
+  /** Legacy (before §12): the old personal access code. Only used once, to claim the admin account and bring the
+   *  old progress along (`signup` with `legacyCode`). Never sent otherwise. Device-local. */
   accessCode: string | null;
+  /** §12 Session token from /api/auth, sent as `Authorization: Bearer <token>` to /api/*. Device-local, never synced. */
+  token: string | null;
+  /** §12 Who is signed in on this device (copy of the server's account). Device-local. */
+  account: Account | null;
+  /** §12 Daily goal in cards (answers today). Default 50. */
+  dailyCards: number;
   /** First run finished (Welcome done). */
   onboarded: boolean;
   /** How the app greets you ("Good morning, Alex"). Default null = no name. */
@@ -341,8 +348,55 @@ export interface FunStats {
   streakDays: number;
   /** Best combo (correct answers in a row) today. */
   bestComboToday: number;
+  /** §12 Answers today (all kinds), for the daily card goal. */
+  cardsToday: number;
+  /** Minutes studied today. */
+  minutesToday: number;
 }
 
+/** §12 An account (username + password, stored on the server). */
+export interface Account {
+  id: string;
+  /** Lowercase, 3–24 of a–z 0–9 _ . - */
+  username: string;
+  admin: boolean;
+  /** May use Talk and Speaking (paid keys). New accounts: false; the admin turns it on. Admin: always true. */
+  ai: boolean;
+}
+
+/** POST /api/auth (§12). `signup`/`login` need no token; the rest need `Authorization: Bearer`. */
+export type AuthRequest =
+  | { action: 'signup'; username: string; password: string; /** Legacy access code: first admin claim + old progress. */ legacyCode?: string }
+  | { action: 'login'; username: string; password: string }
+  | { action: 'me' }
+  | { action: 'logout' }
+  | { action: 'password'; oldPassword: string; newPassword: string }
+  | { action: 'delete-me'; password: string };
+export interface AuthResponse {
+  /** signup / login: the new session token. */
+  token?: string;
+  account: Account | null;
+  /** signup with a valid legacyCode: events moved from the old shared log into this account. */
+  migrated?: number;
+}
+
+/** POST /api/admin (§12), admin only. */
+export type AdminRequest =
+  | { action: 'list' }
+  | { action: 'delete'; userId: string }
+  | { action: 'set-ai'; userId: string; ai: boolean }
+  | { action: 'reset-password'; userId: string; password: string };
+export interface AdminUser extends Account {
+  created: number;
+  /** Last authenticated request (ms), null if never. */
+  lastSeen: number | null;
+  /** Events in the user's sync log. */
+  events: number;
+}
+export interface AdminResponse {
+  users?: AdminUser[];
+  ok?: boolean;
+}
 export interface SessionSummary {
   mode: SessionMode;
   answered: number;
@@ -488,6 +542,12 @@ export interface Engine {
   recordTalk(chat: { chatId: string; scenario: string; messages: number; ms: number }): Promise<void>;
 
   settings(): Settings;
+  /** §12 After a successful signup/login: stores token + account, then decides this device's local data:
+   *  kept if it belongs to this account (or was practised offline, or is the legacy data and the account is the
+   *  claimed admin), otherwise wiped first. Then syncs. */
+  signIn(res: { token: string; account: Account }): Promise<void>;
+  /** §12 Syncs (best effort), then removes this device's copy: events, cards, settings except theme, the token. */
+  signOut(): Promise<void>;
   setSettings(patch: Partial<Settings>): Promise<void>;
 
   /** Push local events, pull others, replay. Safe to call often; never throws. */
@@ -500,17 +560,19 @@ export interface Engine {
 
 /* ───────────────────────── 4. Function APIs (/api/*) ───────────────────────── */
 
-/** Every request sends header `X-Access-Code: <code>`. Every error body is ApiError. */
+/** §12 Every request (except auth signup/login) sends `Authorization: Bearer <token>`. Every error body is ApiError. */
 export interface ApiError {
   error: {
     code:
       | 'bad-request'      // 400
-      | 'unauthorized'     // 401 missing or wrong access code
+      | 'unauthorized'     // 401 §12 missing/expired session, or wrong username/password
       | 'budget-reached'   // 402 monthly AI cap reached
       | 'too-large'        // 413 body too big
       | 'limit'            // 429 message limit per chat, or rate limit
       | 'upstream'         // 502 Azure failed after one retry
-      | 'not-configured';  // 503 key not set yet
+      | 'not-configured'   // 503 key not set yet
+      | 'forbidden'        // 403 §12 not admin, or Talk/Speaking not allowed for this account
+      | 'conflict';        // 409 §12 username taken
     message: string;
   };
 }
@@ -521,6 +583,8 @@ export interface StatusResponse {
   version: string; // git sha or build time
   configured: { sync: boolean; speech: boolean; talk: boolean };
   budget: BudgetInfo | null;
+  /** §12 The account of the token (fresh copy: admin may have changed `ai`). */
+  account: Account;
 }
 
 export interface BudgetInfo {
@@ -630,7 +694,7 @@ export interface ToneResult {
   correct: number;
 }
 
-/** What every client call in src/voice/api.ts returns. */
+/** What every client call in src/ui/api.ts returns. */
 export type ApiResult<T> =
   | { ok: true; data: T }
   | { ok: false; status: number; error: ApiError['error'] };

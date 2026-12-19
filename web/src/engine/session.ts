@@ -263,6 +263,13 @@ export function studied(s: { answers: number; talks: number } | undefined): bool
   return !!s && (s.answers > 0 || s.talks > 0);
 }
 
+/** §12 Talk and Speaking need an account allowed to use them (`account.ai`, the admin turns it on).
+ *  No account known (offline, or an older server) → not blocked here; the server decides. */
+export function aiAllowed(core: Pick<Core, 'status' | 'settings'>): boolean {
+  const account = core.status()?.account ?? core.settings().account;
+  return !account || account.ai !== false;
+}
+
 export function buildPlan(core: Core): TodayPlan {
   const now = core.now();
   const day = studyDay(now);
@@ -280,11 +287,12 @@ export function buildPlan(core: Core): TodayPlan {
   const newLeft = Math.min(budget.left, frontier(core, budget.left).length);
 
   const speakDue = dueTodayCount(core, now, ['speak']);
-  const speechOk = !!status?.configured.speech;
+  const aiOk = aiAllowed(core);
+  const speechOk = !!status?.configured.speech && aiOk;
   const speakTotal = Math.min(SPEAK_CAP, (stat?.speak ?? 0) + speakDue + todaysLearningWords(core, now).length);
 
-  const talkOk = !!status?.configured.talk && settings.aiEnabled && !status?.budget?.blocked;
-  const noCode = !settings.accessCode;
+  const talkOk = !!status?.configured.talk && settings.aiEnabled && !status?.budget?.blocked && aiOk;
+  const noToken = !settings.token;
 
   const steps: PlanStep[] = [
     {
@@ -320,7 +328,7 @@ export function buildPlan(core: Core): TodayPlan {
       done: Math.min(stat?.speak ?? 0, speakTotal),
       status: 'later',
       available: speechOk,
-      note: speechOk ? `${speakTotal} to say` : noCode ? 'Needs access code' : 'Needs speech key',
+      note: speechOk ? `${speakTotal} to say` : noToken ? 'Needs sign-in' : !aiOk ? 'Ask the admin to turn it on' : 'Needs speech key',
     },
     {
       id: 'talk',
@@ -334,11 +342,13 @@ export function buildPlan(core: Core): TodayPlan {
         ? '1 chat'
         : !settings.aiEnabled
           ? 'AI is off'
-          : noCode
-            ? 'Needs access code'
-            : status?.budget?.blocked
-              ? 'Monthly AI budget reached'
-              : 'Needs AI key',
+          : noToken
+            ? 'Needs sign-in'
+            : !aiOk
+              ? 'Ask the admin to turn it on'
+              : status?.budget?.blocked
+                ? 'Monthly AI budget reached'
+                : 'Needs AI key',
     },
   ];
   let nowSet = false;
@@ -902,7 +912,7 @@ export class SessionImpl implements Session {
 export function createSession(core: Core, mode: SessionMode, opts: { deck?: Deck; size?: number } = {}): SessionImpl {
   const now = core.now();
   const status = core.status();
-  const speech = !!status?.configured.speech;
+  const speech = !!status?.configured.speech && aiAllowed(core);
   const items = (cards: CardRec[]): QItem[] => cards.map((c) => ({ wordId: c.wordId, type: c.type }));
 
   switch (mode) {

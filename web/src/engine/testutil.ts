@@ -1,6 +1,7 @@
 // Test helpers (not shipped code paths): an in-memory sync server, a synthetic pack, a clock.
 import { fixtureFetch } from '../fixtures/pack';
 import type {
+  Account,
   AnswerEvent,
   CharInfo,
   LevelIndex,
@@ -13,7 +14,9 @@ import type {
   Word,
 } from './types';
 
-export const ACCESS_CODE = 'test-code';
+/** §12 The session token FakeServer accepts by default, and its account. */
+export const TOKEN = 'test-token';
+export const TEST_ACCOUNT: Account = { id: 'u-test-1', username: 'tester', admin: false, ai: true };
 
 export function clock(start: number) {
   let t = start;
@@ -38,13 +41,16 @@ export function uniqueDb(prefix = 'test'): string {
   return `${prefix}-${Date.now().toString(36)}-${++dbSeq}`;
 }
 
-/** In-memory fake of POST /api/sync + GET /api/status (CONTRACTS §2/§4). */
+/** In-memory fake of POST /api/sync + GET /api/status (CONTRACTS §2/§4, bearer sessions §12). One account's log. */
 export class FakeServer {
   /** Server clock (set to the test clock to avoid tripping the client's clock-skew check). */
   now: () => number = () => Date.now();
   readonly log: { seq: number; e: AnswerEvent }[] = [];
   private readonly ids = new Set<string>();
-  code = ACCESS_CODE;
+  /** The valid session token (`Authorization: Bearer <token>`); anything else → 401. */
+  token = TOKEN;
+  /** Returned by /api/status (a copy). */
+  account: Account = { ...TEST_ACCOUNT };
   pageSize = 500;
   /** Next N sync calls answer with this status. */
   failNext: { status: number; count: number } | null = null;
@@ -55,6 +61,8 @@ export class FakeServer {
   configured = { sync: true, speech: false, talk: false };
   blocked = false;
   readonly calls: { path: string; body?: SyncRequest }[] = [];
+  /** The Authorization header of every call (null when missing). */
+  readonly auth: (string | null)[] = [];
 
   fetch: typeof fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
@@ -64,9 +72,10 @@ export class FakeServer {
       this.dropNext--;
       throw new TypeError('network down');
     }
-    if (headers.get('X-Access-Code') !== this.code) {
+    this.auth.push(headers.get('Authorization'));
+    if (headers.get('Authorization') !== `Bearer ${this.token}`) {
       this.calls.push({ path });
-      return json({ error: { code: 'unauthorized', message: 'bad code' } }, 401);
+      return json({ error: { code: 'unauthorized', message: 'Your session ended' } }, 401);
     }
     if (path === '/api/status') {
       this.calls.push({ path });
@@ -75,6 +84,7 @@ export class FakeServer {
         version: 'test',
         configured: { ...this.configured },
         budget: { month: '2026-12', spentUsd: 0, capUsd: 2, warn: false, blocked: this.blocked },
+        account: { ...this.account },
       };
       return json(body);
     }
