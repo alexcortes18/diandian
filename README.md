@@ -63,6 +63,29 @@ In `web/`:
 
 Secrets (access code, Upstash, Azure keys) live only in Vercel's encrypted environment variables, never in the code.
 
+## Run your own copy
+
+1. Build the content pack (see [Content sources](#content-sources)).
+2. Deploy `web/` to your own Vercel project.
+3. Set the server settings. [`web/.env.example`](web/.env.example) lists them all:
+
+| Setting | What it turns on | Needed? |
+|---|---|---|
+| `ACCESS_CODE` | the code you type once per device | yes |
+| `KV_REST_API_URL`, `KV_REST_API_TOKEN` | sync between devices (Upstash Redis; Vercel's Upstash integration adds them) | for sync |
+| `AZURE_SPEECH_KEY`, `AZURE_SPEECH_REGION` | Speaking: pronunciation and tone scoring (the free F0 tier is enough) | optional |
+| `AZURE_FOUNDRY_RESOURCE`, `AZURE_FOUNDRY_API_KEY`, `AZURE_FOUNDRY_MODEL`, `AI_ENABLED=true` | Talk: role-play chat with Claude | optional |
+
+Add them in Vercel (Settings → Environment Variables, or `npx vercel env add NAME`). For the server functions on your machine, copy the example to `web/.env.local` and run `npx vercel dev`. Every `.env*` file except the example is git-ignored, so your keys never end up in the repo.
+
+A missing setting only turns off its own feature; the app still works offline. Spending has hard limits on the server:
+- Talk is capped by `AI_CAP_USD`: $2 a month by default, $5 at most.
+- Speaking is capped at 20 minutes a day and 4.5 hours a month, to stay inside Azure's free tier.
+
+## License
+
+The code is under the [MIT License](LICENSE). The word lists, dictionaries and sentences keep their own licenses (see [Content sources](#content-sources)) and aren't part of this repo.
+
 ---
 
 Built with [Claude Code](https://claude.com/claude-code).
