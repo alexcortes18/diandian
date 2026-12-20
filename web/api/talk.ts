@@ -12,16 +12,23 @@
 //     429/5xx/timeout. No tools, no streaming, no background work.
 //   • A request that ends without a reply (402, 502, a crash) gives its message counters back;
 //     the $ reservation is always settled (in a `finally`), at the worst case when usage is unknown.
+// §14 Own key (`X-User-Anthropic-Key`): the learner's key calls the Anthropic API directly for this one request
+// (same prompts, max_tokens and per-chat limit). Needs an ACTIVE account but not `ai`; AI_ENABLED, the app's keys and
+// the monthly $ cap don't apply and are never touched; per-user limits instead. `?mode=test` checks the key with a
+// free model lookup. The key is never stored, logged or returned.
+import Anthropic from '@anthropic-ai/sdk';
 import { AnthropicFoundry } from '@anthropic-ai/foundry-sdk';
-import type { LevelIndex, TalkRequest, TalkResponse } from '../src/engine/types.js';
+import type { KeyTestResponse, LevelIndex, TalkRequest, TalkResponse } from '../src/engine/types.js';
 import { budgetInfo, capMicroFromEnv, costMicro, inputTokenBound, SPENT_TTL_SEC, spentKey, worstCaseMicro, type TokenUsage } from './_budget.js';
 import { aiEnabled, talkKeys, type TalkConfig } from './_config.js';
 import { BODY_LIMITS, HttpError, handle, minuteBucket, ok, readJsonLimited, utcDay } from './_guard.js';
 import { correctionSystemPrompt, correctionUserText, parseCorrection, replySystemPrompt } from './_prompts.js';
 import { retryOnce } from './_retry.js';
 import { findScenario } from './_scenarios.js';
+import { OWN_TALK_MODEL } from './_keyshape.js';
+import { admitOrThrow, anthropicKeyError, keyTestRules, OWN_KEYS_OFF, ownKeysEnabled, ownTalkRules, readOwnAnthropicKey, requireActiveForOwnKey } from './_ownkeys.js';
 import { getStore, type Store } from './_store.js';
-import { AI_OFF_MESSAGE, requireUser } from './_users.js';
+import { AI_OFF_MESSAGE, requireUser, type SignedIn } from './_users.js';
 
 export const REPLY_MAX_TOKENS = 300;
 export const CORRECTION_MAX_TOKENS = 200;
@@ -72,6 +79,46 @@ export function foundryClaude(cfg: TalkConfig): Claude {
     });
     const text = msg.content.map((b) => (b.type === 'text' ? b.text : '')).join('').trim();
     return { text, usage: msg.usage, stopReason: msg.stop_reason };
+  };
+}
+
+/** §14 What Talk needs from a learner's own Anthropic key. */
+export interface OwnAnthropic {
+  claude: Claude;
+  /** The cheapest possible check that the key works: a free model lookup (no tokens). Throws like a call would. */
+  check: () => Promise<void>;
+}
+
+/**
+ * §14 Real client for a learner's own key: the Anthropic API directly (api.anthropic.com), Claude Haiku 5.5, thinking
+ * off, same calls as the Foundry path. Only this key is used: the SDK reads no credential, base URL or log level from
+ * the server's environment (explicit apiKey, baseURL and logLevel 'off'). SDK retries off (we retry once ourselves).
+ * `fetchImpl` is for tests (mocked, never a real call).
+ */
+export function anthropicDirect(apiKey: string, fetchImpl?: typeof fetch): OwnAnthropic {
+  const client = new Anthropic({
+    apiKey,
+    baseURL: 'https://api.anthropic.com',
+    maxRetries: 0,
+    timeout: CALL_TIMEOUT_MS,
+    logLevel: 'off',
+    ...(fetchImpl ? { fetch: fetchImpl } : {}),
+  });
+  return {
+    claude: async (call) => {
+      const msg = await client.messages.create({
+        model: OWN_TALK_MODEL,
+        max_tokens: call.max_tokens,
+        system: call.system,
+        messages: call.messages,
+        thinking: { type: 'disabled' },
+      });
+      const text = msg.content.map((b) => (b.type === 'text' ? b.text : '')).join('').trim();
+      return { text, usage: msg.usage, stopReason: msg.stop_reason };
+    },
+    check: async () => {
+      await client.models.retrieve(OWN_TALK_MODEL);
+    },
   };
 }
 
@@ -176,6 +223,10 @@ export interface TalkDeps {
   claude: (keys: TalkConfig) => Claude;
   now: number;
   limits?: TalkLimits;
+  /** §14 Builds the caller for a learner's own Anthropic key (injected in tests). */
+  own?: (apiKey: string) => OwnAnthropic;
+  /** §14 OWN_KEYS_ENABLED (default on). */
+  ownKeys?: boolean;
 }
 
 /** A failed attempt that may still have been billed (timeouts, 5xx) counts at its worst case. */
@@ -187,6 +238,9 @@ function failedAttemptCost(err: unknown, worst: number): number {
 
 export async function handleTalk(request: Request, deps: TalkDeps): Promise<Response> {
   const user = await requireUser(request, deps.store, deps.now);
+  // §14 With the learner's own key the request takes its own path; without it, everything below is unchanged.
+  const ownKey = readOwnAnthropicKey(request);
+  if (ownKey !== null) return handleOwnTalk(request, user, ownKey, deps);
   if (!user.ai) throw new HttpError('forbidden', AI_OFF_MESSAGE);
   const body = await readJsonLimited(request, BODY_LIMITS.talk);
   if (!deps.enabled) throw new HttpError('not-configured', 'Talk is turned off on the server (AI_ENABLED=false).');
@@ -279,10 +333,7 @@ async function talkWithBudget(req: CleanTalk, deps: TalkDeps, store: Store, limi
 
   const [replyOut, corrOut] = outcome;
   if (replyOut.status === 'rejected') throw new HttpError('upstream', 'The AI service failed; please try again.');
-  const r = replyOut.value;
-  const replyText =
-    r.stopReason === 'refusal' || !r.text ? '不好意思，我們回到練習吧。你剛剛想說什麼？' : r.text.slice(0, 400);
-  const corr = corrOut.status === 'fulfilled' ? parseCorrection(corrOut.value.text, learner) : null;
+  const { reply: replyText, correction: corr } = replyAndCorrection(replyOut.value, corrOut, learner);
 
   const used = await store.getNumber(chatKey);
   return {
@@ -294,6 +345,83 @@ async function talkWithBudget(req: CleanTalk, deps: TalkDeps, store: Store, limi
   };
 }
 
+/** The reply text (a gentle fallback on a refusal or an empty answer) and the parsed correction (null if it failed). */
+function replyAndCorrection(r: ClaudeResult, corrOut: PromiseSettledResult<ClaudeResult>, learner: string) {
+  const reply = r.stopReason === 'refusal' || !r.text ? '不好意思，我們回到練習吧。你剛剛想說什麼？' : r.text.slice(0, 400);
+  const correction = corrOut.status === 'fulfilled' ? parseCorrection(corrOut.value.text, learner) : null;
+  return { reply, correction };
+}
+
+/* ───────────── §14 the learner's own Anthropic key ───────────── */
+
+/**
+ * Same checks order as above: session (done) → rights (403 `pending`; no `ai` needed) → body (413) → configured
+ * (503 when OWN_KEYS_ENABLED=false) → limits (429: the per-chat counter plus per-user limits; never the app's global
+ * counters or the $ budget) → two calls with the learner's key (one retry each on 429/5xx/timeout). Failures carry
+ * our own words (the key is never in them); a request that ends without a reply gives its counters back.
+ */
+async function handleOwnTalk(request: Request, user: SignedIn, apiKey: string, deps: TalkDeps): Promise<Response> {
+  requireActiveForOwnKey(user);
+  const mode = new URL(request.url).searchParams.get('mode');
+  if (mode !== null && mode !== 'test') throw new HttpError('bad-request', 'mode must be test (or left out).');
+  const body = mode === 'test' ? null : await readJsonLimited(request, BODY_LIMITS.talk);
+  if (deps.ownKeys === false) throw new HttpError('not-configured', OWN_KEYS_OFF);
+  const store = deps.store!; // requireUser answered 503 without a store
+  const own = (deps.own ?? anthropicDirect)(apiKey);
+
+  if (mode === 'test') {
+    await admitOrThrow(store, keyTestRules(user.id, deps.now));
+    try {
+      await retryOnce(() => own.check());
+    } catch (err) {
+      throw anthropicKeyError(err, apiKey);
+    }
+    const res: KeyTestResponse = { ok: true, service: 'anthropic', detail: OWN_TALK_MODEL };
+    return ok(res);
+  }
+
+  const limits = deps.limits ?? DEFAULT_LIMITS;
+  const req = validate(body);
+  if (req.userCount > limits.perChat) throw new HttpError('limit', `A chat has at most ${limits.perChat} learner messages.`);
+  const chatKey = talkChatKey(user.id, req.chatId);
+  const rules = [
+    { key: chatKey, limit: limits.perChat, ttlSec: 30 * 86_400, message: `A chat has at most ${limits.perChat} learner messages.` },
+    ...ownTalkRules(user.id, deps.now),
+  ];
+  await admitOrThrow(store, rules);
+
+  let answered = false;
+  try {
+    const { reply, correction, learner } = buildCalls(req);
+    const [replyOut, corrOut] = await Promise.allSettled([retryOnce(() => own.claude(reply)), retryOnce(() => own.claude(correction))]);
+    if (replyOut.status === 'rejected') throw anthropicKeyError(replyOut.reason, apiKey);
+    let inTok = 0;
+    let outTok = 0;
+    let micro = 0;
+    for (const out of [replyOut, corrOut]) {
+      if (out.status !== 'fulfilled' || !usageOk(out.value.usage)) continue;
+      const u = out.value.usage;
+      inTok += u.input_tokens + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0);
+      outTok += u.output_tokens;
+      micro += costMicro(u, 1); // Anthropic's own API: list prices, no Azure data-zone surcharge
+    }
+    const text = replyAndCorrection(replyOut.value, corrOut, learner);
+    const used = await store.getNumber(chatKey);
+    const response: TalkResponse = {
+      reply: text.reply,
+      correction: text.correction,
+      left: Math.max(0, limits.perChat - used),
+      usage: { inputTokens: inTok, outputTokens: outTok, costUsd: micro / 1e6 },
+      budget: null,
+      ownKey: true,
+    };
+    answered = true;
+    return ok(response);
+  } finally {
+    if (!answered) await refund(store, rules);
+  }
+}
+
 export function POST(request: Request): Promise<Response> {
   return handle(() =>
     handleTalk(request, {
@@ -303,6 +431,8 @@ export function POST(request: Request): Promise<Response> {
       capMicro: capMicroFromEnv(),
       claude: foundryClaude,
       now: Date.now(),
+      own: (apiKey) => anthropicDirect(apiKey),
+      ownKeys: ownKeysEnabled(),
     }),
   );
 }

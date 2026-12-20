@@ -53,6 +53,7 @@ Type: `AnswerEvent`. Append-only; never edited, never deleted.
 - **Study day** starts at 04:00 local time.
 - **Talk:** a finished chat (≥ 3 learner messages) is one `talk` event with `cardId` `${chatId}:talk` (chatId ≤ 32 of `A–Z a–z 0–9 _ -`) and `data {scenario, messages}`. It completes the Talk step and counts its minutes (capped at 30). Added after Wave 1.
 - **Peek:** a `peek` event on the word's recog card. If a word was peeked since its last review, the next review of any of its cards is capped at Hard (2) and marked `peeked: true`.
+- **Practice (§10 ⑫):** extra reading in the Read sentences deck is one `practice` event on the word's recog card: `ex: 'read'`, no grade, `data { s: sentenceId, ok, combo }`. It counts as an answer for the day (daily card goal, minutes, XP, combo, streak) and nothing else: no FSRS review, no sibling burying, no plan Review count, peek cap and marks untouched. Clients before ⑫ drop `practice` events when they pull them (unknown kind); only their XP/answer counts differ.
 
 ## 3. Learning rules (B implements, C shows)
 
@@ -125,6 +126,7 @@ Environment variables (Vercel, encrypted): `ACCESS_CODE` (set), `AZURE_SPEECH_KE
 - 40 learner messages per chat (count on the server by `chatId`) → 429. Also ≤ 200 learner messages per day and ≤ 10 per minute → 429.
 - No background jobs, no tools, no streaming loops. `AI_ENABLED=false` turns Talk off on the server; the app's AI switch turns it off on the client.
 - Replies: Traditional characters, Taiwan Mandarin, at the learner's level, ≤ 2 short sentences, use the target words naturally.
+- §14: a request with the learner's own key skips the money guardrails above (the learner pays) and has per-user limits instead.
 
 ## 5. Voice (D builds, C uses)
 
@@ -220,7 +222,7 @@ Alex: "I want to focus on vocabulary: cards, cards, and learn. Something like An
 
 | FSRS card | Unlocks | Shown as |
 |---|---|---|
-| `recog` | introduced | first step after Learn it: ① flip · later learning steps / S < 1 d: ③ meaning or ① flip · S 1–7 d: ③ meaning or ① flip · S > 7 d: ③ meaning (mostly) |
+| `recog` | introduced | first step after Learn it: ① flip · later learning steps / S < 1 d: ③ meaning or ① flip · S 1–7 d: ③ meaning or ① flip · S > 7 d: ③ meaning (mostly). ⑫ read joins once S ≥ 3 d, ③ was answered right at least once and a readable sentence exists: S 3–7 d ③ 0.4 · ① 0.3 · ⑫ 0.3; S > 7 d ③ 0.55 · ⑫ 0.3 · ① 0.15. No readable sentence → ③ / ① as before |
 | `listen` | recog S ≥ 2 d | ⑤ listen & pick (hanzi options) or the existing listen (English options) |
 | `tone` | recog S ≥ 3 d | ⑥ tone game |
 | `recall` | recog S ≥ 4 d | ④ English → hanzi; once recall S ≥ 10 d and the word has ≥ 2 characters, alternate with ⑦ build |
@@ -240,6 +242,14 @@ New words start with the intro card, Anki style (v0.7): the front shows the word
 | ③④⑤ choice | wrong | right but > 10 s, or ≥ 2 replays | right | never (multiple choice is easier than recall) |
 | ⑥ tone | any syllable wrong (2+ syllables: one wrong → Hard) | one wrong of ≥ 2 | all right | never |
 | ⑦ build | ≥ 2 wrong taps or gave up | 1 wrong tap | no mistakes | never |
+| ⑫ read (`flip` outcome, `ex: 'read'`) | Didn't get it (← swipe) | | Got it (→ swipe) | ↑ swipe ("too easy") |
+
+**⑫ Read it (Alex's request 2026-12-20).** Alex: sentence cards that build reading speed and grammar, made of words he already knows ("my grammar is limited by vocabulary").
+- **Card** `{ kind: 'read', cardId: <word>:recog, word, sentence, intervals, practice? }` (engine/read.ts, screens/read.tsx + read.css). The ① `SwipeCard` with sentence faces. Front: "Read it" tag, the sentence with the normal fading ruby (pinyin only where the word's support says so), the target word tinted (class `em`; its pinyin still fades), no bubbles, "Read it, then tap to check"; a tap on a faint word brightens it instead of turning the card. Back: the sentence with every reading (`forceMode: 'pinyin'`), the English line, play (P, sentence audio or device voice), the target word's reading and meaning; words open the bubble (no Know / Don't know for the target). Answers: **Didn't get it · Got it** with ①'s next intervals (buttons, swipe ← → ↑, keys ← → ↑ 1 3 4; Space flips; Enter checks, then = Got it). Grades the target's recog card exactly like ① (peek cap applies); logged as `review` with `ex: 'read'` and `data.s` = the sentence id.
+- **Which sentences:** the target word is a token of the sentence and every other list word is known (recog card graduated, placement seeds included), at most **one** still learning (learning steps or marked Don't know). 4–20 Han characters (punctuation, digits, Latin don't count), has an English line, no Han text outside the list except common Tatoeba given names (湯姆, 瑪麗, 約翰 …) and 們 / 些; proper nouns are not counted. Any sentence of the pack, not only the word's listed examples.
+- **Order:** least recently shown first (never shown first, from `data.s` of every read event, so devices agree), then fewer learning words, the word's own listed examples, length near 9 characters.
+- **Coverage (real pack 2026.12.18-10, 18,924 sentences, 16,043 pass the length/English/list filter):** with Novice 1 + Novice 2 + the first half of Level 1 known (566 words) and the next 50 learning: **2,045** readable sentences; 551 of the 566 words have at least one (514 have ≥ 3; median 7 per word); median length 7 Han characters (p10 5, p90 8). With nothing learning: 1,872. Novice 1–2 only (393 words): 1,311. Counting them costs ≈ 6–8 ms after each answer (cached until the next event).
+- **Read sentences deck** (`Deck { kind: 'read' }`, `#/cards?deck=read`, `DeckOverview.read: ReadDeckStats` with `sentences`): due recog cards (S ≥ 3 d, Review, verified, with a readable sentence) first, graded, most urgent first; then the session fills up (20 cards, "Keep going · 5 more") with **extra reading** of known words, least recently read first: `practice: true` cards, logged as `practice` events (§2) that change no schedule. Every card of the deck is a read card; a word with no readable sentence is skipped. No intros.
 
 **Fun layer** (UI, numbers from the engine):
 - Combo: correct answers in a row (chip "🔥 n" in the top bar; resets on a wrong answer); `SessionSummary.bestCombo`.
@@ -267,7 +277,7 @@ Alex: no side panel for cards; Cards gets its own tab; Home should feel like a h
 
 **Cards tab** (`#/decks`): the deck library (Anki home).
 - Hero: today's mixed deck (same component as Home).
-- Decks table: Due today · My red words, then the seven TOCFL levels (name, CEFR hint: Novice 1–2 Pre-A1, Level 1 A1, 2 A2, 3 B1, 4 B2, 5 C1), each row: known/learning/total bar, New · Learning · Due counts. Click → that deck's session.
+- Decks table: Due today · My red words · ⑫ Read sentences ("~N sentences you can read · n due"; phone "Reading · ~N to read"; no known bar), then the seven TOCFL levels (name, CEFR hint: Novice 1–2 Pre-A1, Level 1 A1, 2 A2, 3 B1, 4 B2, 5 C1), each row: known/learning/total bar, New · Learning · Due counts. Click → that deck's session.
 - Topics: tiles with zh + English name, words, known bar (12 topics).
 - New words per day stepper (Settings.newPerDay) at the bottom.
 
@@ -364,3 +374,28 @@ Limits are lower: 3 sign-ups per IP per hour, 10 per day overall, at most 25 acc
 - Settings: the switch asks for permission from the tap itself (before any await), subscribes with the VAPID public key and sends it to the server; when on: "Send a test notification"; turning it off unsubscribes this device. iPhone Safari without `PushManager` → the hint "On iPhone this works in the Home Screen app (iOS 16.4 or later): Share → Add to Home Screen, then open 點點 from there." (no switch); a Home Screen app on older iOS → "Needs iOS 16.4 or later."; blocked permission → how to allow it. All browser calls go through `pushDriver` (`ui/push.ts`) so tests and the dev mock can fake them.
 
 **Store:** `Store.set(key, value, { nx? })` (plain `SET` / `SET NX`, no Lua). MemoryStore matches it; `review/redis-diff.test.ts` covers it.
+
+## 14. Own keys (BYOK) (Alex's request 2026-12-20)
+
+Alex: any signed-in, approved user can paste their own keys so Talk and Speaking work for them at their own cost, with no coding, and never cost the owner anything.
+
+**Who pays and who may.** With an own key the learner pays Azure / Anthropic directly. It needs a session of an **active** account (pending → 403 `pending` "Your account is waiting for approval. Your own keys work once the admin approves it."), but **not** `account.ai`, and it works when `AI_ENABLED=false` or the app's keys aren't set. Env `OWN_KEYS_ENABLED` (unset = on; `false` → 503 `not-configured` "Own keys are turned off on this server.") turns it off without touching the app's keys; `/api/status` reports it as `configured.ownKeys`.
+
+**Privacy.** Keys live only on the device: localStorage `diandian.mykeys` = `{ owner: <account id>, speech?: { key, region, saved, checked? }, anthropic?: { key, saved, checked? } }` (`ui/my-keys.ts`). Never in the synced settings, the answer log, IndexedDB or the server. They belong to the account that saved them (another account never sees or sends them); **signing out removes them**, and so does another account signing in on the device. They travel only with Talk / Speaking requests, over HTTPS, as headers (never in the URL, so not in request logs): `X-User-Speech-Key` + `X-User-Speech-Region` (speech, also the Talk mic), `X-User-Anthropic-Key` (talk). The server uses a key for that one request and drops it: never stored, logged or returned; upstream error text is scrubbed (`scrub` in `api/_keyshape.ts`) and our messages never contain it.
+
+**Shapes** (`api/_keyshape.ts`, shared by the server and the app; anything else → 400 `bad-request`, never echoing the value; a header over 300 characters → 400): Azure key `^[A-Za-z0-9]{32,100}$` (32 hex on older resources, 84 characters on newer ones); region `^[a-z]{4,24}[0-9]?$` (input trimmed, lowercased, spaces removed: "East Asia" → `eastasia`; it becomes part of the host name, so nothing else); speech headers come as a pair (one alone → 400); Anthropic key `^sk-ant-api[0-9]{2}-[A-Za-z0-9_-]{20,250}$` (Admin keys refused).
+
+**Server** (no new endpoint files; the own-key path branches right after the session check, so without a key nothing changes):
+- `/api/talk` + `X-User-Anthropic-Key`: the Anthropic Messages API directly (`@anthropic-ai/sdk`, `api.anthropic.com`, explicit `apiKey`/`baseURL`, `logLevel: 'off'`, SDK retries off: no credential or base URL is read from the server's env), model **Claude Haiku 5.5** (`claude-haiku-5-5`), thinking off, the same prompts, the same two calls (reply `max_tokens` 300 + correction 200, one retry each on 429/5xx/timeout) and the same per-chat counter (40). Instead of the app's global 10/min + 200/day: **per user 10/min, 200/day** (`talk:own:min:<uid>:<bucket>`, `talk:own:day:<uid>:<day>`). Never touches `ai:spent:*` or `talk:min/day:*`. A request that ends without a reply gives its counters back. Response: `budget: null`, `ownKey: true`, `usage.costUsd` at list price (no Azure 1.1×).
+- `/api/speech` + speech headers: Azure short-audio REST in the learner's region with the learner's key, same 15 s / WAV / mode / ref checks. Instead of the app's limits and audio minutes: **per user 20 calls/min, 300/day**, every attempt counts (`rl:speech-own:u:<uid>:…`). Never touches `rl:speech:*` or `speech:sec:*`.
+- `?mode=test` (Settings → Test), no body: Anthropic → a free model lookup (`GET /v1/models/claude-haiku-5-5`, no tokens); Azure → a free token request (`POST https://<region>.api.cognitive.microsoft.com/sts/v1.0/issueToken`, the token is thrown away). → `KeyTestResponse { ok, service: 'speech' | 'anthropic', detail: region | model }`. **5 tests/min, 30/day per user** (`rl:key-test:u:<uid>:…`).
+- Upstream failures → our own words: a refused key (Anthropic 400/401/402/403/404, Azure 401/403) → **400 `key-rejected`** (new code; not 401, which would end the app session), Anthropic's own message passed on scrubbed (e.g. "credit balance is too low"); 429 / 5xx / network → 502 `upstream` ("Anthropic is rate-limiting your key…", "Couldn’t reach Azure Speech in “x”. Check the region."). Check order: session 401 → key shapes 400 → pending 403 → body 413 → `OWN_KEYS_ENABLED` 503 → 400s → per-user limits 429 → work.
+
+**Client.**
+- Settings → **My keys** (`screens/my-keys.tsx`, after the AI group): a short explanation (your cost, on this device only, removed on sign-out); per service a card with a "Your key" / "Not set" chip. Not set: masked input(s) with show/hide (`autocomplete=off`), Region with suggestions, Save (checks the shape first), and where to get a key: the Azure portal (create a Speech resource, F0 is enough; Keys and Endpoint → KEY 1 + Location/Region) / the Claude Console (console.anthropic.com → API keys, add credit under Billing; ≈ $0.0002 per message). Saved: the masked key (`sk-ant-…a1b2`, `••••3f9a`) and region, a status line ("Saved on this device only · tap Test to check it" / "Checking…" / "✓ Works · saved on this device only" / "✗ <reason>" / "Worked when checked 3 min ago"), Test and Remove. Pending: "They work once the admin approves your account." Signed out: "Log in to use your own keys…".
+- `ui/api.ts`: `talk(req, token, own?)`, `scoreSpeech(wav, ref, token, own?)`, `transcribe(wav, token, own?)`, `testSpeechKey`, `testAnthropicKey`; no other call ever carries a key header.
+- Talk shows which key is used: a "Your key" / "App's key" chip on the scenario list (with "Claude Haiku 5.5 with your Anthropic key · you pay Anthropic directly") and next to the chat title. With an own key the admin's switch, the app's key and its budget don't block Talk; errors show the server's words (+ "Settings → My keys" for `key-rejected`). When only the app's key is the obstacle (off for the account, not set up, budget used up) the list adds "Or use your own Anthropic key: Settings → My keys". The mic uses the own Azure key when there is one.
+- Speaking: with an own Azure key scoring works without `ai`; the hint says "Up to 15 seconds · scored with your Azure key" (or "· the app's key").
+- Not yet: the Level test's speaking items and the Today plan's Talk step still follow the app's key (`engine/session.ts`, `engine` placement).
+- Dev mock: a key containing "bad", or the region `westus`, fails the Test; any other well-formed key works (nothing leaves the page).
+

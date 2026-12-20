@@ -1,0 +1,41 @@
+/* ⑫ Read it (CONTRACTS §10): the ① swipe card with a sentence on each face. Theme tokens only (§11). */
+.rd-card .ck-face { padding-top: 52px; }
+.rd-card .ck-face.front { padding-bottom: 52px; }
+.rd-tag { color: var(--accent); background: var(--accent-soft); padding: 4px 10px; border-radius: 999px; letter-spacing: .2px; }
+.rd-extra { color: var(--ink3); }
+
+/* the sentence: big on the front (reading speed), smaller with every reading on the back */
+.rd-sent { font-family: var(--cjk); text-align: center; width: 100%; overflow-wrap: anywhere; }
+.rd-sent.front { font-size: clamp(25px, 8.2cqi, 34px); line-height: 2.25; letter-spacing: .5px; }
+.rd-sent.back { font-size: 22px; line-height: 2.1; }
+/* the target word: a soft tint behind it (its pinyin still follows the fading rule) */
+.rd-sent .w.em { background: color-mix(in srgb, var(--accent-soft) 80%, transparent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-soft) 80%, transparent);
+  border-radius: 6px; }
+.rd-sent .w.em.peek { background: var(--accent-soft); }
+
+.rd-en-row { display: flex; align-items: center; justify-content: center; gap: 10px; margin-top: 4px; }
+.rd-en { font-size: 16px; color: var(--ink2); line-height: 1.4; }
+.rd-word { display: flex; align-items: baseline; justify-content: center; flex-wrap: wrap; gap: 4px 10px; width: 100%;
+  margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
+.rd-word .hz { font-size: 26px; font-weight: 600; }
+.rd-word .py { font-size: 17px; font-weight: 500; }
+.rd-word .py span + span { margin-left: .15em; }
+.rd-word .mn { font-size: 15px; color: var(--ink2); }
+.rd-note { font-size: 12.5px; color: var(--ink3); margin-top: 10px; }
+
+@media (min-width: 760px) {
+  .rd-card .ck-face { padding-top: 56px; }
+  .rd-sent.front { font-size: clamp(28px, 9cqi, 42px); }
+  .rd-sent.back { font-size: 26px; }
+  .rd-en { font-size: 17px; }
+}
+@media (min-width: 1280px) {
+  .rd-sent.front { font-size: clamp(30px, 9cqi, 44px); }
+  .rd-sent.back { font-size: 27px; }
+}
+
+/* ⑫ the Read sentences deck row (Cards tab) */
+.hm .ic-read { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; background: var(--good-soft); color: var(--good-ink);
+  font-family: var(--cjk); font-size: 20px; font-weight: 600; }
+@media (min-width: 1280px) { .hm .ic-read { width: 42px; height: 42px; } }
+@media (min-width: 1600px) { .hm .ic-read { width: 44px; height: 44px; border-radius: 13px; } }

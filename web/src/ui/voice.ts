@@ -3,5 +3,5 @@
 // §12: the server calls (status, speech, talk) send the account's bearer token (ui/api.ts).
 export { canRecord, startRecording } from '../voice/record';
 export { play, speakText, stopAudio } from '../voice/speak';
-export { getStatus, scoreSpeech, transcribe, talk } from './api';
+export { getStatus, scoreSpeech, transcribe, talk, testAnthropicKey, testSpeechKey } from './api';
 export { checkTones } from '../voice/tones';

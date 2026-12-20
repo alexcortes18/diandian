@@ -41,6 +41,7 @@ export function deckTitle(deck: Deck): string {
   switch (deck.kind) {
     case 'today': return 'Cards';
     case 'red': return 'My red words';
+    case 'read': return 'Read sentences';
     case 'level': return LEVEL_NAMES[deck.level];
     case 'topic': return deck.topic;
   }
@@ -236,6 +237,8 @@ function EmptyDeck({ deck, panel }: { deck: Deck; panel: boolean }) {
     ? { b: 'All caught up', s: 'Nothing is due and today’s new words are done. Pick a deck in Practice for more.' }
     : deck.kind === 'red'
       ? { b: 'No red words', s: 'Tap a word while reading and choose “Don’t know”: it shows up here.' }
+      : deck.kind === 'read'
+      ? { b: 'Nothing to read yet', s: 'Read cards use only words you already know. Once a few words are solid, sentences show up here.' }
       : { b: 'Nothing here yet', s: 'This deck has no cards right now.' };
   if (panel) return <div className="panel-empty fade-in"><b>{msg.b}</b><span>{msg.s}</span></div>;
   return (

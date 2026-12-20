@@ -469,6 +469,7 @@ class EngineImpl implements Engine {
     measuredMs: number | undefined,
     ctx?: { combo: number },
   ): Promise<AnswerResult> {
+    if (card.kind === 'read' && card.practice) return this.answerPractice(card, outcome, measuredMs, ctx);
     const now = this.opts.now();
     const wordId = card.word.id;
     const peeked = !!this.srs.wordsRec.get(wordId)?.peekedSinceReview;
@@ -502,6 +503,8 @@ class EngineImpl implements Engine {
     const extra: Record<string, unknown> = { ...(data ?? {}) };
     // The Cards kinds log as the nearest exercise; their own kind goes in data.k.
     if (e.ex !== card.kind) extra.k = card.kind;
+    // ⑫ the sentence shown (sentence rotation on every device)
+    if (card.kind === 'read') extra.s = card.sentence.id;
     // The in-session combo after this answer, so XP replays the same on every device (§10).
     if (ctx && !intro) {
       extra.combo = combo;
@@ -526,6 +529,39 @@ class EngineImpl implements Engine {
       xp,
       combo,
     };
+  }
+
+  /**
+   * ⑫ Extra reading (Read sentences deck, nothing due): a `practice` event. It counts for the day (daily goal,
+   * minutes, XP, combo) and rotates the sentence, but changes no schedule: no FSRS review, no burying, the peek
+   * cap and marks stay as they were.
+   */
+  private async answerPractice(
+    card: Extract<Card, { kind: 'read' }>,
+    outcome: Outcome,
+    measuredMs: number | undefined,
+    ctx?: { combo: number },
+  ): Promise<AnswerResult> {
+    const now = this.opts.now();
+    const grade = outcomeGrade(card, outcome);
+    const right = grade >= 3;
+    const prevCombo = ctx && Number.isFinite(ctx.combo) ? Math.max(0, Math.floor(ctx.combo)) : 0;
+    const combo = nextCombo(prevCombo, false, grade, right);
+    const ms = 'ms' in outcome && typeof outcome.ms === 'number' ? outcome.ms : measuredMs;
+    const e: AnswerEvent = {
+      id: this.nextId(now),
+      deviceId: this.deviceId,
+      ts: now,
+      cardId: card.cardId as CardId,
+      kind: 'practice',
+      ex: 'read',
+      data: { s: card.sentence.id, ok: right, ...(ctx ? { combo } : {}) },
+    };
+    if (ms !== undefined && Number.isFinite(ms)) e.ms = Math.max(0, Math.round(ms));
+    const xp = answerXp({ intro: false, grade, combo: ctx ? combo : 0, right });
+    await this.append(e);
+    const due = this.srs.card(card.word.id, 'recog')?.fsrs.due.getTime() ?? now;
+    return { grade, capped: false, due, interval: formatInterval(Math.max(0, due - now)), faded: false, again: false, xp, combo };
   }
 
   /* ───────────── placement (level test, CONTRACTS §7) ───────────── */

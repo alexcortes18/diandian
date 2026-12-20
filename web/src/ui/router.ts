@@ -16,7 +16,8 @@ export type Route =
   /** §12 Users (admin only, not in the nav). */
   | { name: 'admin' }
   | { name: 'session'; mode: SessionMode }
-  /** Cards (§10): `#/cards`, `#/cards?deck=red`, `#/cards?deck=level&level=2`, `#/cards?deck=topic&topic=飲食`. */
+  /** Cards (§10): `#/cards`, `#/cards?deck=red`, `#/cards?deck=level&level=2`, `#/cards?deck=topic&topic=飲食`,
+   *  `#/cards?deck=read` (⑫ Read sentences). */
   | { name: 'cards'; deck: Deck }
   | { name: 'word'; id: string; say?: boolean }
   | { name: 'summary' }
@@ -53,10 +54,11 @@ function param(query: string, name: string): string | undefined {
   return m ? decodeURIComponent(m[1]) : undefined;
 }
 
-/** `deck=red` / `deck=level&level=2` / `deck=topic&topic=…` → a Deck (anything else: today). */
+/** `deck=red` / `deck=read` / `deck=level&level=2` / `deck=topic&topic=…` → a Deck (anything else: today). */
 export function deckParam(query: string): Deck {
   const kind = param(query, 'deck');
   if (kind === 'red') return { kind: 'red' };
+  if (kind === 'read') return { kind: 'read' };
   if (kind === 'level') {
     const l = Number(param(query, 'level'));
     if (Number.isInteger(l) && l >= 0 && l <= 6) return { kind: 'level', level: l as LevelIndex };
@@ -70,6 +72,7 @@ export function cardsHash(deck: Deck = { kind: 'today' }): string {
   switch (deck.kind) {
     case 'today': return '#/cards';
     case 'red': return '#/cards?deck=red';
+    case 'read': return '#/cards?deck=read';
     case 'level': return `#/cards?deck=level&level=${deck.level}`;
     case 'topic': return `#/cards?deck=topic&topic=${encodeURIComponent(deck.topic)}`;
   }

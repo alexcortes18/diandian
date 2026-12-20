@@ -26,8 +26,8 @@ export interface TokenUsage {
   cache_read_input_tokens?: number | null;
 }
 
-/** Cost of one call's real usage, in micro-USD (rounded up). */
-export function costMicro(u: TokenUsage): number {
+/** Cost of one call's real usage, in micro-USD (rounded up). `multiplier` 1 = Anthropic's own API (§14 own keys). */
+export function costMicro(u: TokenUsage, multiplier: number = HAIKU_PRICING.multiplier): number {
   const cw = u.cache_creation_input_tokens ?? 0;
   const cr = u.cache_read_input_tokens ?? 0;
   const prompt = u.input_tokens + cw + cr;
@@ -35,7 +35,7 @@ export function costMicro(u: TokenUsage): number {
   // price per MTok in USD = price per token in micro-USD
   const micro = u.input_tokens * p.input + cw * p.cacheWrite5m + cr * p.cacheRead + u.output_tokens * p.output;
   // Small epsilon so float noise (44.000000000000004) doesn't round up a whole micro-dollar.
-  return Math.max(0, Math.ceil(micro * HAIKU_PRICING.multiplier - 1e-6));
+  return Math.max(0, Math.ceil(micro * multiplier - 1e-6));
 }
 
 /**

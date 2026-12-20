@@ -4,6 +4,7 @@ import type { AdminStatus, BudgetInfo, StatusResponse } from '../src/engine/type
 import { aiEnabled, speechConfig, talkKeys, version } from './_config.js';
 import { readBudget } from './_budget.js';
 import { handle, ok } from './_guard.js';
+import { ownKeysEnabled } from './_ownkeys.js';
 import { deviceCount, pushConfig } from './_push.js';
 import { getStore, type Store } from './_store.js';
 import { countPending, readSignupMode, requireUser, toAccount } from './_users.js';
@@ -30,6 +31,8 @@ export async function handleStatus(request: Request, store: Store | null, now: n
       sync: store !== null,
       speech: store !== null && speechConfig(env) !== null,
       talk: store !== null && keys !== null && aiEnabled(env),
+      // §14 own keys need only the store (sessions and per-user limits), not the app's keys
+      ownKeys: store !== null && ownKeysEnabled(env),
     },
     budget,
     account: toAccount(user.record),

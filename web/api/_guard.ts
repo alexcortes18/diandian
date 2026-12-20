@@ -14,6 +14,8 @@ const STATUS: Record<ErrorCode, number> = {
   forbidden: 403,
   pending: 403,
   conflict: 409,
+  // §14 the learner's own key was refused upstream. Not 401: that would end the app session.
+  'key-rejected': 400,
   'too-large': 413,
   limit: 429,
   upstream: 502,

@@ -16,6 +16,8 @@ Anki's spaced repetition decides *what* to study each day. Duolingo-style game d
 | **Reading help that fades** | Pinyin shows only on words you don't know yet, and disappears as each word sticks. Hover or tap any word or character to see its pinyin and meaning, and mark it **Know** (green) or **Don't know** (red). Red words go into your cards. |
 | **Level** | A CEFR estimate (A1–C2) for each skill (listening, reading, speaking, writing) from short adaptive tests modelled on TOCFL and HSK. Retake any skill whenever you like. |
 | **Speaking & Talk** | Optional. Pronunciation and tone scoring (Azure Speech) and role-play conversations (Claude). Both are off unless their keys are set, with hard spending caps on the server. |
+| **My keys** | Anyone approved can paste their own Azure Speech key and Anthropic API key in Settings → My keys, and Talk and Speaking work for them at their own cost, with a Test button and links to where to get a key. Keys stay on that device (removed on sign-out) and pass through the server only with each Talk or Speaking request; they never touch the owner's budget. |
+| **Reading** | Sentence cards (⑫ "Read it"): a real sentence where you know every other word, so you practise reading speed and grammar with your own vocabulary. They mix into daily reviews, and the Reading deck adds extra reading that never changes your schedule. |
 | **My words** | Every word you've started as a wall of small cards (4 across on a phone). Tap one and it flies forward with its reading, meaning, example and characters; swipe to the next; close and it shrinks back into its spot. Filter by known, learning or red. |
 | **Accounts** | Username + password (scrypt-hashed); each account's progress is separate. New sign-ups wait for the admin's approval (they can practise on their device meanwhile) and the admin gets a push notification; sign-ups can also be open or closed. An admin page approves or rejects, resets passwords, deletes users with their data, and decides who may use Talk and Speaking (the paid keys). |
 | **Local-first** | All learning data lives on the device (IndexedDB) as an append-only log of answers. A small sync function merges your devices through your account. |
@@ -78,12 +80,15 @@ Secrets (Upstash, Azure keys) live only in Vercel's encrypted environment variab
 | `AZURE_SPEECH_KEY`, `AZURE_SPEECH_REGION` | Speaking: pronunciation and tone scoring (the free F0 tier is enough) | optional |
 | `AZURE_FOUNDRY_RESOURCE`, `AZURE_FOUNDRY_API_KEY`, `AZURE_FOUNDRY_MODEL`, `AI_ENABLED=true` | Talk: role-play chat with Claude | optional |
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | a push notification to the admin's devices when someone signs up (make a key pair with `npx web-push generate-vapid-keys`; the subject defaults to the app's URL) | optional |
+| `OWN_KEYS_ENABLED` | people's own keys (Settings → My keys); on unless set to `false` | optional |
 
 Add them in Vercel (Settings → Environment Variables, or `npx vercel env add NAME`). For the server functions on your machine, copy the example to `web/.env.local` and run `npx vercel dev`. Every `.env*` file except the example is git-ignored, so your keys never end up in the repo.
 
 A missing setting only turns off its own feature; the app still works offline. New accounts wait for the admin's approval before they sync (Settings → Sign-ups: Open, Needs approval or Closed). Sign-ups are rate-limited and capped at 25 accounts. Spending has hard limits on the server:
 - Talk is capped by `AI_CAP_USD`: $2 a month by default, $5 at most.
 - Speaking is capped at 20 minutes a day and 4.5 hours a month, to stay inside Azure's free tier.
+
+You don't need any AI keys on the server for people to use Talk and Speaking: each person can add their own in **Settings → My keys** (an Azure Speech key + region, an Anthropic API key from console.anthropic.com). Those requests are billed to them, never count against the caps above, and have their own per-person limits (Talk 10 messages a minute and 200 a day, Speaking 20 a minute and 300 a day). Talk with an own key uses Claude Haiku 5.5 directly on the Anthropic API.
 
 ## License
 

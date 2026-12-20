@@ -17,7 +17,7 @@ export const scheduler = fsrs({ request_retention: RETENTION, enable_short_term:
 const W = scheduler.parameters.w;
 
 export const CARD_TYPES: readonly CardType[] = ['recog', 'listen', 'cloze', 'speak', 'recall', 'write', 'tone'];
-const KINDS = new Set(['review', 'peek', 'seed', 'verify', 'suspend', 'unsuspend', 'reset', 'talk', 'placement', 'mark']);
+const KINDS = new Set(['review', 'peek', 'seed', 'verify', 'suspend', 'unsuspend', 'reset', 'talk', 'placement', 'mark', 'practice']);
 
 /** Seconds per item used when an answer has no measured time (CONTRACTS §3 estimates). */
 export const EST_MS: Record<string, number> = {
@@ -33,6 +33,8 @@ export const EST_MS: Record<string, number> = {
   listenpick: 10_000,
   tone: 10_000,
   build: 15_000,
+  // ⑫ read it (§10): a sentence takes a little longer than a word
+  read: 12_000,
 };
 
 /* ───────────── XP and combo (CONTRACTS §10) ───────────── */
@@ -83,6 +85,8 @@ export interface CardRec {
   verified: boolean;
   /** Has at least one review or verify event (real answer history; placement never touches it). */
   reviewed: boolean;
+  /** recog: answered ③ meaning right at least once (⑫ read joins the ladder after that). */
+  meaningOk?: boolean;
 }
 
 export interface WordRec {
@@ -171,6 +175,10 @@ export class SrsState {
   placements: PlacementResult[] = [];
   /** XP from every answer in the log (§10). */
   xpTotal = 0;
+  /** ⑫ When each sentence was last shown on a read card (review or practice), from `data.s`. */
+  readonly readSeen = new Map<string, number>();
+  /** ⑫ When each word was last the target of a read card. */
+  readonly readLast = new Map<string, number>();
 
   get size(): number {
     return this.events.length;
@@ -234,7 +242,16 @@ export class SrsState {
     this.lastPlacement = null;
     this.placements = [];
     this.xpTotal = 0;
+    this.readSeen.clear();
+    this.readLast.clear();
     for (const e of this.events) this.apply(e);
+  }
+
+  /** ⑫ Remembers a read card's sentence (`data.s`) and target word, for sentence rotation. */
+  private noteRead(wordId: string, e: AnswerEvent): void {
+    const sid = e.data?.s;
+    if (typeof sid === 'string' && sid) this.readSeen.set(sid, e.ts);
+    this.readLast.set(wordId, e.ts);
   }
 
   wordRec(wordId: string): WordRec {
@@ -327,6 +344,8 @@ export class SrsState {
         w.peekedSinceReview = false;
         // A red word turns green after a review graded Good or Easy ("Learn it" intros don't count: that says "I don't know it").
         if (w.mark === 'unknown' && grade >= 3 && !(e.ex === 'intro' && !e.data?.known)) w.mark = 'known';
+        if (e.data?.k === 'meaning' && (grade >= 3 || e.data?.ok === true)) c.meaningOk = true;
+        if (e.ex === 'read') this.noteRead(wordId, e);
         const s = this.dayStat(this.dayCache.get(e.ts));
         s.answers++;
         const k = typeof e.data?.k === 'string' ? e.data.k : undefined;
@@ -388,6 +407,19 @@ export class SrsState {
         if (!started) return;
         w.peekedSinceReview = true;
         if (c.fsrs.state === State.Review && c.fsrs.due.getTime() > e.ts) c.fsrs = { ...c.fsrs, due: new Date(e.ts) };
+        return;
+      }
+      case 'practice': {
+        // ⑫ Extra reading: counts for the day (answers → daily goal, minutes, XP, combo) and rotates sentences, but
+        // never touches FSRS, burying, peeks, marks or the plan's review count.
+        this.noteRead(wordId, e);
+        const s = this.dayStat(this.dayCache.get(e.ts));
+        s.answers++;
+        s.ms += Math.min(e.ms ?? EST_MS.read, MAX_ANSWER_MS);
+        const xp = eventXp(e, e.data?.ok === true ? 3 : 1);
+        s.xp += xp;
+        this.xpTotal += xp;
+        if (typeof e.data?.combo === 'number' && e.data.combo > s.bestCombo) s.bestCombo = e.data.combo;
         return;
       }
       case 'suspend':
@@ -527,7 +559,7 @@ export function capForPeek(grade: Grade, peeked: boolean): { grade: Grade; cappe
 
 /**
  * The `ex` written to the log. The Cards kinds (§10) aren't in `Exercise` (the server only accepts those), so they
- * log as the nearest exercise and keep their own kind in `data.k`.
+ * log as the nearest exercise and keep their own kind in `data.k`. ⑫ read has its own `ex: 'read'`.
  */
 export function exerciseFor(kind: Card['kind']): Exercise {
   switch (kind) {

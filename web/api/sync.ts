@@ -35,8 +35,10 @@ export function syncRules(userId: string, now: number): LimitRule[] {
   ];
 }
 
-const KINDS: EventKind[] = ['review', 'peek', 'seed', 'verify', 'suspend', 'unsuspend', 'reset', 'talk', 'placement', 'mark'];
-const EXERCISES: Exercise[] = ['intro', 'flip', 'cloze', 'listen', 'speak', 'write', 'verify', 'placement', 'talk'];
+// §10 ⑫ read cards: `practice` (extra reading, no schedule change) and `ex: 'read'`. Older clients never send them
+// and skip them when they pull (their replay ignores unknown kinds; ex only feeds stats).
+const KINDS: EventKind[] = ['review', 'peek', 'seed', 'verify', 'suspend', 'unsuspend', 'reset', 'talk', 'placement', 'mark', 'practice'];
+const EXERCISES: Exercise[] = ['intro', 'flip', 'cloze', 'listen', 'speak', 'write', 'verify', 'placement', 'talk', 'read'];
 const CARD_TYPES: CardType[] = ['recog', 'listen', 'cloze', 'speak', 'recall', 'write', 'tone'];
 const ID_RE = /^[A-Za-z0-9._:-]{1,96}$/;
 const DEVICE_RE = /^[A-Za-z0-9._-]{1,64}$/;

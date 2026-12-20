@@ -141,9 +141,13 @@ export type EventKind =
   | 'reset'     // forget the card (back to New)
   | 'talk'      // a finished Talk chat: cardId `${chatId}:talk`, data { scenario, messages }
   | 'placement' // a finished level test: cardId `${placementId}:placement`, data: PlacementResult (bands; < 1 KB)
-  | 'mark';     // learner marked a word Know / Don't know while reading: cardId `${wordId}:recog`, data { known: boolean, context }
+  | 'mark'      // learner marked a word Know / Don't know while reading: cardId `${wordId}:recog`, data { known: boolean, context }
+  /** §10 ⑫ extra reading (Read sentences deck, nothing due): an answer that counts for the day (goal, minutes, XP,
+   *  combo) but never changes a schedule. cardId `${wordId}:recog`, ex 'read', no grade, data { s: sentenceId, ok, combo }. */
+  | 'practice';
 
-export type Exercise = 'intro' | 'flip' | 'cloze' | 'listen' | 'speak' | 'write' | 'verify' | 'placement' | 'talk';
+/** 'read' = §10 ⑫ sentence card (review of the recog card, or a `practice` event). */
+export type Exercise = 'intro' | 'flip' | 'cloze' | 'listen' | 'speak' | 'write' | 'verify' | 'placement' | 'talk' | 'read';
 
 /**
  * One line of the answer log. Events are never edited or deleted.
@@ -272,7 +276,11 @@ export type Card =
   /** ⑥ pick the tone of each syllable (tone card). The right answer is `word.tones`. */
   | { kind: 'tone'; cardId: CardId; word: Word }
   /** ⑦ tap the characters in order (recall card, multi-character words). `tiles` = the word's characters + 2–4 distractors, shuffled. */
-  | { kind: 'build'; cardId: CardId; word: Word; tiles: string[] };
+  | { kind: 'build'; cardId: CardId; word: Word; tiles: string[] }
+  /** ⑫ Read it: a sentence with `word` in it whose other words the learner already knows (recog card). Answered with
+   *  a `flip` outcome. `practice`: extra reading (Read sentences deck, nothing due): logged as a `practice` event that
+   *  changes no schedule; `intervals` then show the current due only. */
+  | { kind: 'read'; cardId: CardId; word: Word; sentence: Sentence; intervals: Record<Grade, string>; practice?: boolean };
 
 /** What the learner did. The engine turns it into an FSRS grade (CONTRACTS.md §3 table). */
 export type Outcome =
@@ -309,7 +317,9 @@ export type Deck =
   | { kind: 'today' }                  // due cards + today's new words, the default
   | { kind: 'red' }                    // words marked Don't know
   | { kind: 'level'; level: LevelIndex }
-  | { kind: 'topic'; topic: string };
+  | { kind: 'topic'; topic: string }
+  /** ⑫ Read sentences: read cards for due words, then extra reading of known words (no schedule change). */
+  | { kind: 'read' };
 
 /** §11 Anki-style counts for one deck. Words are counted by their recog card. */
 export interface DeckStats {
@@ -336,6 +346,14 @@ export interface DeckOverview {
   levels: DeckStats[];
   /** Topics in list order, with an English name. */
   topics: (DeckStats & { topic: string; en: string })[];
+  /** ⑫ Read sentences: `words` = known words with a readable sentence, `due` = those due now. */
+  read: ReadDeckStats;
+}
+
+/** ⑫ The Read sentences deck. */
+export interface ReadDeckStats extends DeckStats {
+  /** Sentences the learner can read now (every other word known, at most one still learning). */
+  sentences: number;
 }
 
 /** ⑧ Match-pairs bonus round (no grading). */
@@ -603,7 +621,8 @@ export interface ApiError {
       | 'not-configured'   // 503 key not set yet
       | 'forbidden'        // 403 §12 not admin, or Talk/Speaking not allowed for this account; §13 sign-ups closed
       | 'pending'          // 403 §13 sync: the account waits for the admin's approval
-      | 'conflict';        // 409 §12 username taken
+      | 'conflict'         // 409 §12 username taken
+      | 'key-rejected';    // 400 §14 the learner's own key was refused by Azure / Anthropic (not a session problem)
     message: string;
   };
 }
@@ -612,7 +631,11 @@ export interface ApiError {
 export interface StatusResponse {
   ok: true;
   version: string; // git sha or build time
-  configured: { sync: boolean; speech: boolean; talk: boolean };
+  configured: {
+    sync: boolean; speech: boolean; talk: boolean;
+    /** §14 The server accepts the learner's own keys (Settings → My keys). Missing on older servers. */
+    ownKeys?: boolean;
+  };
   budget: BudgetInfo | null;
   /** §12 The account of the token (fresh copy: admin may have changed `ai`, §13 or approved it). */
   account: Account;
@@ -714,7 +737,19 @@ export interface TalkResponse {
   /** Learner messages left in this chat (40 max). */
   left: number;
   usage: { inputTokens: number; outputTokens: number; costUsd: number };
-  budget: BudgetInfo;
+  /** The app's monthly AI budget; §14 null when the learner's own key paid (the app's budget is untouched). */
+  budget: BudgetInfo | null;
+  /** §14 Answered with the learner's own Anthropic key. */
+  ownKey?: boolean;
+}
+
+/** §14 `POST /api/speech?mode=test` / `POST /api/talk?mode=test` with an own key: the cheapest check that it works
+ *  (Azure: a free token request; Anthropic: a free model lookup). Nothing is stored. */
+export interface KeyTestResponse {
+  ok: true;
+  service: 'speech' | 'anthropic';
+  /** speech: the Azure region; anthropic: the model Talk uses. */
+  detail: string;
 }
 
 /* ───────────────────────── 5. Voice (src/voice) ───────────────────────── */

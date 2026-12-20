@@ -8,10 +8,14 @@
 // Open / Needs approval / Closed); usernames starting with "pending" log in as pending accounts. Push in Settings:
 // 'nopush' (no VAPID keys on the server), 'ios' (iPhone Safari: Home Screen hint), 'denied' (blocked), 'push-on'
 // (this device already subscribed); otherwise the browser "supports" push and the switch works (nothing is sent).
+// §14 Own keys (Settings → My keys): Test and Talk / Speaking with a user key are faked here, nothing leaves the page.
+// A key containing "bad" (any case), or the region "westus", fails the Test like a rejected key; any other well-formed
+// key works. Made-up keys that pass the shape check: Anthropic `sk-ant-api03-` + 20 or more letters, Azure 32 hex digits.
 import { createRoot } from 'react-dom/client';
 import '../src/styles.css';
 import { App } from '../src/app';
 import type { Account, AdminRequest, AdminUser, AuthRequest, PushSubscriptionData, SignupMode } from '../src/engine/types';
+import { OWN_KEY_HEADERS } from '../api/_keyshape';
 import { createMockEngine } from '../src/ui/mock-engine';
 import { pushDriver } from '../src/ui/push';
 
@@ -54,7 +58,7 @@ async function fakeApi(req: Request): Promise<Response> {
       pendingCount: users.filter((u) => u.status === 'pending').length, signupMode,
       push: { publicKey: has('nopush') ? null : FAKE_KEY, devices: pushDevices.size },
     } : undefined;
-    return json(200, { ok: true, version: 'mock000', configured: { sync: true, speech: true, talk: true }, budget: { month: '2026-12', spentUsd: 0.42, capUsd: 2, warn: false, blocked: false }, account: acct(me), ...(admin ? { admin } : {}) });
+    return json(200, { ok: true, version: 'mock000', configured: { sync: true, speech: true, talk: true, ownKeys: true }, budget: { month: '2026-12', spentUsd: 0.42, capUsd: 2, warn: false, blocked: false }, account: acct(me), ...(admin ? { admin } : {}) });
   }
   if (path === '/api/auth') {
     const body = (await req.json()) as AuthRequest;
@@ -122,6 +126,34 @@ async function fakeApi(req: Request): Promise<Response> {
       return json(200, { ok: true });
     }
     return err(400, 'bad-request', 'Unknown action');
+  }
+  // §14 own keys: the key check and Talk / Speaking with the learner's key (all fake)
+  const antKey = req.headers.get(OWN_KEY_HEADERS.anthropicKey);
+  const spKey = req.headers.get(OWN_KEY_HEADERS.speechKey);
+  const spRegion = req.headers.get(OWN_KEY_HEADERS.speechRegion);
+  const mode = new URL(req.url).searchParams.get('mode');
+  if (path === '/api/talk' && antKey) {
+    const me = byToken(req);
+    if (!me) return err(401, 'unauthorized', 'Your session ended.');
+    if (me.status === 'pending') return err(403, 'pending', 'Your account is waiting for approval. Your own keys work once the admin approves it.');
+    if (/bad/i.test(antKey)) return err(400, 'key-rejected', 'Anthropic didn’t accept this key (wrong, disabled or deleted).');
+    if (mode === 'test') return json(200, { ok: true, service: 'anthropic', detail: 'claude-haiku-5-5' });
+    const body = (await req.json()) as { messages: { role: string }[] };
+    const n = body.messages.filter((m) => m.role === 'user').length;
+    return json(200, {
+      reply: n === 1 ? '好的！要大杯還是中杯？' : '沒問題。還需要什麼嗎？', correction: null, left: 40 - n,
+      usage: { inputTokens: 1200, outputTokens: 60, costUsd: 0.00015 }, budget: null, ownKey: true,
+    });
+  }
+  if (path === '/api/speech' && spKey) {
+    const me = byToken(req);
+    if (!me) return err(401, 'unauthorized', 'Your session ended.');
+    if (me.status === 'pending') return err(403, 'pending', 'Your account is waiting for approval. Your own keys work once the admin approves it.');
+    if (/bad/i.test(spKey) || spRegion === 'westus') return err(400, 'key-rejected', `Azure didn’t accept this key for the region “${spRegion}”. Check the key and its region.`);
+    if (mode === 'test') return json(200, { ok: true, service: 'speech', detail: spRegion });
+    if (mode === 'stt') return json(200, { mode: 'stt', text: '我要一杯珍珠奶茶', confidence: 0.92 });
+    const ref = new URL(req.url).searchParams.get('ref') ?? '';
+    return json(200, { mode: 'score', recognized: ref, accuracy: 86, fluency: 90, completeness: 100, pron: 88, words: [...ref].map((c) => ({ text: c, accuracy: 88, error: 'None' })) });
   }
   return err(503, 'not-configured', 'Not in the mock preview.');
 }

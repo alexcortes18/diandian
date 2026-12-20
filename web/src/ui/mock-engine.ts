@@ -14,6 +14,8 @@ const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 type CState = 'new' | 'learning' | 'review' | 'relearning';
 interface MCard { id: CardId; wordId: string; type: CardType; state: CState; due: number; S: number; last: number; suspended: boolean; reps: number }
 interface Answered { ts: number; ms: number; mode: SessionMode; type: CardType; grade: Grade; intro: boolean; wordId: string; xp: number; combo: number }
+/** A Cards queue item. `practice`: ⑫ extra reading (no schedule change). */
+interface QItem { id: CardId; intro: boolean; practice?: boolean }
 
 export interface MockOptions {
   now?: () => number;
@@ -181,6 +183,35 @@ export function createMockEngine(opts: MockOptions = {}): Engine {
   const recogS = (wordId: string) => { const c = cards.get(`${wordId}:recog` as CardId); return c && c.state === 'review' ? c.S : 0; };
 
   const hanCount = (w: Word) => [...w.hanzi].filter((c) => /\p{Script=Han}/u.test(c)).length;
+
+  /* ── ⑫ read it: sentences made of words the learner knows (the engine's rule, simplified) ── */
+  const HAN_RE = /\p{Script=Han}/u;
+  const READ_SKIP = new Set(['湯姆', '瑪麗', '約翰', '們', '些']);
+  /** Sentence id → when it was last shown on a read card (rotation). */
+  const readShown = new Map<string, number>();
+  const readPool = new Map<string, Sentence[]>();
+  for (const s of sentences) {
+    const han = [...s.hanzi].filter((c) => HAN_RE.test(c)).length;
+    if (!s.en || han < 4 || han > 20 || s.tokens.some((t) => !t.w && HAN_RE.test(t.t) && !READ_SKIP.has(t.t))) continue;
+    for (const id of new Set(s.tokens.map((t) => t.w).filter((x): x is string => !!x))) readPool.set(id, [...(readPool.get(id) ?? []), s]);
+  }
+  const famOf = (id: string): 'known' | 'learning' | 'unknown' => {
+    const c = cards.get(`${id}:recog` as CardId);
+    if (!c || c.state === 'new') return 'unknown';
+    return c.state === 'review' && marks.get(id)?.known !== false ? 'known' : 'learning';
+  };
+  const readFits = (s: Sentence, target: string) => {
+    let learn = 0;
+    for (const id of new Set(s.tokens.map((t) => t.w).filter((x): x is string => !!x && x !== target))) {
+      const f = famOf(id);
+      if (f === 'unknown' || (f === 'learning' && ++learn > 1)) return false;
+    }
+    return true;
+  };
+  /** Readable sentences for a word, least recently shown first. */
+  const readSentences = (w: Word) => (readPool.get(w.id) ?? []).filter((s) => readFits(s, w.id))
+    .sort((a, b) => (readShown.get(a.id) ?? 0) - (readShown.get(b.id) ?? 0));
+  const canRead = (wordId: string) => recogS(wordId) >= 3 && readSentences(wordById.get(wordId)!).length > 0;
   /** Look-alike score: shares a character, then same length. */
   const likeness = (a: Word, b: Word) => ([...b.hanzi].some((c) => a.hanzi.includes(c)) ? 2 : 0) + ([...a.hanzi].length === [...b.hanzi].length ? 1 : 0);
   /** The Cards ladder (§10): which kind a due card is shown as. `avoid` = the kind shown last. */
@@ -191,7 +222,12 @@ export function createMockEngine(opts: MockOptions = {}): Engine {
     const S = c && c.state === 'review' ? c.S : 0;
     const pick = (opts: Card['kind'][]) => { const ok = opts.filter((k) => k !== avoid); const list = ok.length ? ok : opts; return list[seed % list.length]; };
     switch (type) {
-      case 'recog': return S < 1 ? 'flip' : S <= 7 ? pick(['meaning', 'flip']) : (seed % 5 === 0 && avoid !== 'flip' ? 'flip' : pick(['meaning']));
+      case 'recog':
+        if (S < 1) return 'flip';
+        if (S <= 7) return pick(['meaning', 'flip']);
+        if (seed % 5 === 0 && avoid !== 'flip') return 'flip';
+        // ⑫ read now and then for stable words with a readable sentence
+        return (seed % 5 === 1 || seed % 5 === 2) && avoid !== 'read' && canRead(wordId) ? 'read' : pick(['meaning']);
       case 'listen': return pick(['listenpick', 'listen']);
       case 'tone': return 'tone';
       case 'recall': {
@@ -206,7 +242,7 @@ export function createMockEngine(opts: MockOptions = {}): Engine {
     }
   }
 
-  function buildCard(id: CardId, intro: boolean, kind?: Card['kind']): Card | null {
+  function buildCard(id: CardId, intro: boolean, kind?: Card['kind'], practice = false): Card | null {
     const [wordId, type] = id.split(':') as [string, CardType];
     const word = wordById.get(wordId);
     if (!word) return null;
@@ -234,6 +270,12 @@ export function createMockEngine(opts: MockOptions = {}): Engine {
         const c = cards.get(`${wordId}:recog` as CardId);
         return { kind: 'flip', cardId: `${wordId}:recog` as CardId, word, sentence, isNew: !c || c.state === 'new' || c.state === 'learning', intervals: intervalsFor(c) };
       }
+      case 'read': {
+        const s = readSentences(word)[0];
+        if (!s) return practice ? null : buildCard(id, false, 'meaning');
+        const c = cards.get(`${wordId}:recog` as CardId);
+        return { kind: 'read', cardId: `${wordId}:recog` as CardId, word, sentence: s, intervals: intervalsFor(c), ...(practice ? { practice: true } : {}) };
+      }
       default: break;
     }
     if (type === 'recog') {
@@ -259,6 +301,29 @@ export function createMockEngine(opts: MockOptions = {}): Engine {
     }
     if (type === 'speak') return { kind: 'speak', cardId: id, word, sentence, target: sentence?.hanzi ?? word.hanzi };
     return null;
+  }
+
+  /** ⑫ The Read sentences deck, from the mock's own cards (cached until something changes). */
+  let readCache: { key: string; stats: DeckOverview['read'] } | null = null;
+  function readStats(): DeckOverview['read'] {
+    const key = `${answers.length}|${cards.size}|${marks.size}`;
+    if (readCache?.key === key) return readCache.stats;
+    const readable = new Set<string>();
+    let n = 0;
+    const counted = new Set<string>();
+    for (const [id, list] of readPool) {
+      if (recogS(id) < 3 || !wordById.get(id)?.meanings.length) continue;
+      for (const s of list) {
+        if (!readFits(s, id)) continue;
+        readable.add(id);
+        if (!counted.has(s.id)) { counted.add(s.id); n++; }
+      }
+    }
+    const due = dueCards(['recog']).filter((c) => readable.has(c.wordId));
+    const next = [...due.map((c) => c.wordId), ...readable].map((id) => wordById.get(id)!.hanzi).filter((h, i, a) => a.indexOf(h) === i).slice(0, 3);
+    const stats = { words: readable.size, known: readable.size, learning: 0, fresh: 0, due: due.length, next, sentences: n };
+    readCache = { key, stats };
+    return stats;
   }
 
   function gradeOf(card: Card, o: Outcome): Grade {
@@ -343,11 +408,18 @@ export function createMockEngine(opts: MockOptions = {}): Engine {
 
   /* ── sessions ── */
   /** Cards (§10): the queue for a deck. Due cards (one per word first) interleaved with intros, 1 intro per 3 reviews. */
-  function cardsQueue(deck: Deck, size?: number): { id: CardId; intro: boolean }[] {
+  function cardsQueue(deck: Deck, size?: number): QItem[] {
     const all = ['recog', 'listen', 'cloze', 'tone', 'recall'] as CardType[];
-    const out: { id: CardId; intro: boolean }[] = [];
+    const out: QItem[] = [];
     const seen = new Set<string>();
-    const add = (id: CardId, intro = false) => { if (!seen.has(id)) { seen.add(id); out.push({ id, intro }); } };
+    const add = (id: CardId, intro = false, practice = false) => { if (!seen.has(id)) { seen.add(id); out.push({ id, intro, ...(practice ? { practice } : {}) }); } };
+    if (deck.kind === 'read') {
+      // ⑫ due words with a readable sentence first (graded), then extra reading of known words
+      const due = dueCards(['recog']).filter((c) => canRead(c.wordId));
+      for (const c of due) add(c.id);
+      for (const w of shuffle(words.filter((x) => canRead(x.id) && !due.some((c) => c.wordId === x.id)), 11)) add(`${w.id}:recog` as CardId, false, true);
+      return out.slice(0, size ?? 20);
+    }
     if (deck.kind === 'today') {
       const due: MCard[] = [];
       const firstPerWord = new Set<string>();
@@ -363,7 +435,7 @@ export function createMockEngine(opts: MockOptions = {}): Engine {
     } else {
       const pool = deck.kind === 'red' ? words.filter((w) => marks.get(w.id)?.known === false).sort((a, b) => markRank(a.id) - markRank(b.id))
         : deck.kind === 'level' ? words.filter((w) => w.level === deck.level)
-        : words.filter((w) => w.topic === deck.topic);
+        : deck.kind === 'topic' ? words.filter((w) => w.topic === deck.topic) : [];
       for (const w of pool) {
         const types = all.filter((t) => { const c = cards.get(`${w.id}:${t}` as CardId); return c && c.state !== 'new' && !c.suspended; });
         if (!types.length) { add(`${w.id}:recog` as CardId, true); continue; }
@@ -377,10 +449,11 @@ export function createMockEngine(opts: MockOptions = {}): Engine {
 
   async function session(mode: SessionMode, opts: { deck?: Deck; size?: number } = {}): Promise<Session> {
     const sid = `mock-${++sessionCount}`;
-    const queue: { id: CardId; intro: boolean }[] = [];
+    const queue: QItem[] = [];
     const used = new Set<string>();
-    const add = (id: CardId, intro = false) => { if (!used.has(id)) { used.add(id); queue.push({ id, intro }); } };
-    if (mode === 'cards') cardsQueue(opts.deck ?? { kind: 'today' }, opts.size).forEach((q) => add(q.id, q.intro));
+    const add = (id: CardId, intro = false, practice = false) => { if (!used.has(id)) { used.add(id); queue.push({ id, intro, ...(practice ? { practice } : {}) }); } };
+    const readDeck = mode === 'cards' && opts.deck?.kind === 'read';
+    if (mode === 'cards') cardsQueue(opts.deck ?? { kind: 'today' }, opts.size).forEach((q) => add(q.id, q.intro, q.practice));
     if (mode === 'review' || mode === 'mixed') {
       // interleave types, one card per word (sibling burying)
       const seen = new Set<string>();
@@ -415,8 +488,8 @@ export function createMockEngine(opts: MockOptions = {}): Engine {
       async next() {
         while (pos < queue.length) {
           const q = queue[pos];
-          const kind = mode === 'cards' && !q.intro ? cardsKind(q.id, lastKind, hash(q.id) + done) : undefined;
-          const card = buildCard(q.id, q.intro, kind);
+          const kind = readDeck ? 'read' : mode === 'cards' && !q.intro ? cardsKind(q.id, lastKind, hash(q.id) + done) : undefined;
+          const card = buildCard(q.id, q.intro, kind, !!q.practice);
           if (card) { lastKind = card.kind; return wait(card); }
           pos++;
         }
@@ -424,6 +497,22 @@ export function createMockEngine(opts: MockOptions = {}): Engine {
       },
       async answer(card, outcome) {
         const at = now();
+        if (card.kind === 'read') readShown.set(card.sentence.id, at);
+        if (card.kind === 'read' && card.practice) {
+          // ⑫ extra reading: counts for the day (XP, goal, combo), no schedule change
+          const grade = gradeOf(card, outcome);
+          const answerMs = 'ms' in outcome ? outcome.ms : 12_000;
+          ms += Math.min(answerMs, 60_000);
+          let gain = 2;
+          if (grade >= 3) { combo++; bestCombo = Math.max(bestCombo, combo); gain = 10 + (combo >= 5 ? 5 : 0); } else combo = 0;
+          xp += gain;
+          answers.push({ ts: at, ms: answerMs, mode, type: 'recog', grade, intro: false, wordId: card.word.id, xp: gain, combo });
+          unsynced++; done++; pos++;
+          if (grade >= 3) correct++;
+          emit();
+          const c = cards.get(card.cardId);
+          return wait<GradeResult>({ grade, capped: false, due: c?.due ?? at, interval: shortInterval(Math.max(0, (c?.due ?? at) - at)), faded: false, again: false });
+        }
         let grade = gradeOf(card, outcome);
         const wordId = card.word.id;
         let capped = false;
@@ -431,7 +520,7 @@ export function createMockEngine(opts: MockOptions = {}): Engine {
         peekedSince.delete(wordId);
         const mk = marks.get(wordId);
         if (mk && !mk.known && grade >= 3 && !(outcome.kind === 'intro' && !outcome.known)) marks.set(wordId, { known: true, ts: mk.ts });
-        const id = card.kind === 'intro' || card.kind === 'flip' ? (`${wordId}:recog` as CardId) : card.cardId;
+        const id = card.kind === 'intro' || card.kind === 'flip' || card.kind === 'read' ? (`${wordId}:recog` as CardId) : card.cardId;
         const before = support(wordId);
         const prev = cards.get(id);
         const next = schedule(prev, grade, at);
@@ -606,6 +695,7 @@ export function createMockEngine(opts: MockOptions = {}): Engine {
           const known = Math.round(n * [0.55, 0.38, 0.3, 0.42, 0.35, 0.2, 0.5, 0.25, 0.33, 0.4, 0.15, 0.6][i]);
           return { topic, en, words: n, known, learning: Math.round(n * 0.06), fresh: n - known - Math.round(n * 0.06), due: i % 3, next: nx(i) };
         }),
+        read: readStats(),
       };
     },
     topics() {

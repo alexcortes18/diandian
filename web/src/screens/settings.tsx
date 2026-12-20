@@ -1,6 +1,7 @@
 // 15 Settings: account (§12: signed in as, change password, sign out, delete; admin → Users; §13 waiting for approval),
 // §13 admin: sign-ups (who may join) and notifications about new sign-ups, appearance (theme),
-// study goal (daily cards), reading support, audio, writing, AI guardrails, level test, sync, install, version.
+// study goal (daily cards), reading support, audio, writing, AI guardrails, §14 my keys (own keys for Talk and
+// Speaking), level test, sync, install, version.
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import pkg from '../../package.json';
 import type { AdminStatus, ReadingMode, SignupMode, Theme } from '../engine/types';
@@ -19,6 +20,7 @@ import { navigate } from '../ui/router';
 import { pushDriver, type PushPermission, type PushSupport } from '../ui/push';
 import { clearStatusCache, useApiStatus, type ApiStatus } from '../ui/status';
 import { THEME_LABEL } from '../ui/theme';
+import { MyKeysRows } from './my-keys';
 import { PendingBanner } from './pending';
 import './account.css';
 
@@ -140,6 +142,10 @@ export function SettingsScreen() {
           <small>{budget ? `$${budget.spentUsd.toFixed(2)} used this month${budget.blocked ? ' · Talk is paused until next month' : budget.warn ? ' · over 80%' : ''}` : s.token ? 'Shown once the server answers' : 'Shown once you log in'}</small>
         </div>
         <div className="r">Max messages per chat<span className="v">40</span></div>
+      </Group>
+
+      <Group label="My keys">
+        <MyKeysRows api={api} toast={show} />
       </Group>
 
       <Group label="Level">

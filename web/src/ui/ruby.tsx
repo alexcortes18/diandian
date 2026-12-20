@@ -479,9 +479,10 @@ function tokenZhuyin(engine: ReturnType<typeof useEngine>, tk: Token): string[] 
   return w && w.hanzi === tk.t ? w.zhuyin : undefined;
 }
 
-/** Tokens → Ruby per token (punctuation plain). */
-export function TokensRuby({ tokens, blank, renderBlank, highlight, bare, forceMode }: {
-  tokens: Token[]; blank?: number; renderBlank?: () => ReactNode; highlight?: string; bare?: boolean; forceMode?: RubyProps['forceMode'];
+/** Tokens → Ruby per token (punctuation plain). `emphasis`: word id marked with the `em` class (its reading still
+ *  follows the normal support, unlike `highlight`, which forces full pinyin). */
+export function TokensRuby({ tokens, blank, renderBlank, highlight, emphasis, bare, forceMode }: {
+  tokens: Token[]; blank?: number; renderBlank?: () => ReactNode; highlight?: string; emphasis?: string; bare?: boolean; forceMode?: RubyProps['forceMode'];
 }) {
   const engine = useEngine();
   return (
@@ -490,21 +491,28 @@ export function TokensRuby({ tokens, blank, renderBlank, highlight, bare, forceM
         if (i === blank && renderBlank) return <span key={i}>{renderBlank()}</span>;
         if (!tk.syl && !(bare && HAN.test(tk.t))) return <span key={i}>{tk.t}</span>;
         return <Ruby key={i} text={tk.t} syl={tk.syl} tones={tk.tones} zhuyin={tokenZhuyin(engine, tk)} wordId={tk.w}
-          support={highlight && tk.w === highlight ? 'full' : undefined} bare={bare} forceMode={forceMode} />;
+          support={highlight && tk.w === highlight ? 'full' : undefined} bare={bare} forceMode={forceMode}
+          className={emphasis && tk.w === emphasis ? 'em' : undefined} />;
       })}
     </>
   );
 }
 
 /** A tokenized sentence with per-word support. `renderBlank` replaces token `blank` (cloze). */
-export function SentenceRuby({ sentence, tokens, blank, renderBlank, highlight, className = '' }: {
+export function SentenceRuby({ sentence, tokens, blank, renderBlank, highlight, emphasis, forceMode, className = '' }: {
   sentence?: Sentence; tokens?: Token[]; blank?: number; renderBlank?: () => ReactNode;
   /** Word id to always show with full pinyin (the word being studied). */
-  highlight?: string; className?: string;
+  highlight?: string;
+  /** Word id to mark (class `em`) without changing its reading (⑫ read: the target word). */
+  emphasis?: string;
+  /** Ignore the per-word support and the reading mode ('pinyin': every word with its reading). */
+  forceMode?: RubyProps['forceMode'];
+  className?: string;
 }) {
   return (
     <span className={`sent ${className}`}>
-      <TokensRuby tokens={tokens ?? sentence?.tokens ?? []} blank={blank} renderBlank={renderBlank} highlight={highlight} />
+      <TokensRuby tokens={tokens ?? sentence?.tokens ?? []} blank={blank} renderBlank={renderBlank} highlight={highlight}
+        emphasis={emphasis} forceMode={forceMode} />
     </span>
   );
 }

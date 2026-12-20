@@ -183,3 +183,47 @@
   .au-btns.wide { width: auto; margin-left: auto; }
   .au-btns.wide .au-btn { flex: none; min-width: 120px; }
 }
+
+/* ───────────── §14 Settings → My keys (own keys, BYOK) ───────────── */
+.mk-intro { margin: 0; padding: 12px 0; font-size: 14px; line-height: 1.5; color: var(--ink2); border-bottom: 1px solid var(--line); }
+.mk-intro b { color: var(--ink); font-weight: 650; }
+.mk-note { margin: 0; padding: 10px 12px; margin-top: 10px; border-radius: 12px; background: var(--warn-soft); color: var(--ink); font-size: 13.5px; line-height: 1.4; }
+.mk { padding: 12px 0 14px; border-bottom: 1px solid var(--line); }
+.mk:last-child { border-bottom: none; }
+.mk-head { display: flex; align-items: center; gap: 0; }
+.mk-head .acct-ic { margin-left: -4px; }
+.mk-t { flex: 1; min-width: 0; font-size: 16px; }
+.mk-t b { font-weight: 650; }
+.mk-t .sub-note { display: block; font-size: 13px; color: var(--ink2); margin-top: 1px; }
+.mk-head .chip-mini { flex: none; margin-left: 8px; }
+.chip-mini.off { background: var(--soft); color: var(--ink2); }
+.mk-saved { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px; margin: 10px 0 0 40px; font-size: 14.5px; color: var(--ink2); }
+.mk-saved code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; color: var(--ink); background: var(--soft); padding: 2px 7px; border-radius: 7px; }
+.mk-status { display: flex; align-items: flex-start; gap: 6px; margin: 8px 0 0 40px; font-size: 13.5px; line-height: 1.4; color: var(--ink2); }
+.mk-status svg { flex: none; margin-top: 2px; }
+.mk-status.ok, .mk-status svg { color: var(--good-ink); }
+.mk-status.bad, .mk-status.bad svg { color: var(--bad); font-weight: 500; }
+.mk-actions { display: flex; gap: 8px; margin: 12px 0 0 40px; }
+.mk-form { margin: 12px 0 0 40px; }
+.mk-form .af { margin-bottom: 12px; }
+.mk-form .af-in { height: 48px; font-size: 16px; }
+.mk-form .af-eye { width: 40px; height: 40px; }
+.mk-form .mk-actions { margin: 0; }
+.mk-form .au-btn.approve { min-width: 96px; justify-content: center; }
+.mk-help { margin: 12px 0 0; font-size: 13px; line-height: 1.5; color: var(--ink2); }
+.mk-help b { color: var(--ink); font-weight: 600; }
+.mk-help a { color: var(--accent); font-weight: 600; text-decoration: underline; text-underline-offset: 2px; }
+@media (max-width: 420px) {
+  .mk-saved, .mk-status, .mk-actions, .mk-form { margin-left: 0; }
+  .mk-actions .au-btn { flex: 1; justify-content: center; }
+}
+
+/* Talk / Speaking: which key is in use ("Your key" / "App's key") */
+.key-chip {
+  display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px; border-radius: 999px;
+  font-size: 12px; font-weight: 650; white-space: nowrap; vertical-align: middle; letter-spacing: .1px;
+  background: var(--soft); color: var(--ink2);
+}
+.key-chip.own { background: var(--good-soft); color: var(--good-ink); }
+.key-chip.sm { height: 18px; padding: 0 7px; font-size: 11px; margin-left: 6px; vertical-align: 2px; font-family: var(--latin); }
+.key-line { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; margin: 10px 0 0; font-size: 13.5px; color: var(--ink2); }

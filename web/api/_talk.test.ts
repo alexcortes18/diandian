@@ -162,8 +162,8 @@ describe('budget cap', () => {
     const t = setup();
     await t.store.add(spentKey(NOW), 0.8 * CAP, 3600);
     const r = await json(await t.run());
-    expect(r.budget.warn).toBe(true);
-    expect(r.budget.blocked).toBe(false);
+    expect(r.budget!.warn).toBe(true);
+    expect(r.budget!.blocked).toBe(false);
   });
 });
 

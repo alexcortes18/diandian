@@ -2,7 +2,7 @@
 import { vi } from 'vitest';
 import type { Account, ApiResult, StatusResponse } from '../engine/types';
 
-export interface ApiCall { path: string; body: any; auth: string | null } // eslint-disable-line @typescript-eslint/no-explicit-any
+export interface ApiCall { path: string; body: any; auth: string | null; /** Full URL path + query. */ url: string; headers: Headers } // eslint-disable-line @typescript-eslint/no-explicit-any
 export type ApiReply = [status: number, body: unknown] | 'down';
 
 /** Replaces global fetch. `handler` answers each call with [status, json] or 'down' (network error). */
@@ -10,11 +10,12 @@ export function stubApi(handler: (c: ApiCall) => ApiReply | Promise<ApiReply>) {
   const calls: ApiCall[] = [];
   const fn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-    const path = new URL(url, 'http://localhost').pathname;
+    const u = new URL(url, 'http://localhost');
+    const path = u.pathname;
     const headers = new Headers(init?.headers);
     let body: unknown = null;
     try { body = typeof init?.body === 'string' ? JSON.parse(init.body) : null; } catch { body = null; }
-    const c: ApiCall = { path, body, auth: headers.get('Authorization') };
+    const c: ApiCall = { path, body, auth: headers.get('Authorization'), url: u.pathname + u.search, headers };
     calls.push(c);
     const r = await handler(c);
     if (r === 'down') throw new TypeError('Failed to fetch');

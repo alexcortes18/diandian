@@ -3,6 +3,7 @@
 // (a device-local flag, so the gate survives reloads without a token).
 import type { Account, AdminRequest, AdminResponse, AuthRequest, AuthResponse, Engine, Settings } from '../engine/types';
 import { postJson } from './api';
+import { clearMyKeys, myKeysOwner } from './my-keys';
 
 const OFFLINE_KEY = 'diandian.offline';
 
@@ -92,6 +93,9 @@ const within = <T>(p: Promise<T>, ms: number) => Promise.race([p.catch(() => und
 /** After a successful signup / login: the engine keeps or replaces this device's data, then syncs; then the app opens.
  *  Never waits more than `maxMs` for the sync. */
 export async function completeSignIn(engine: Engine, res: { token: string; account: Account }, opts: { usedLegacy?: boolean; maxMs?: number } = {}) {
+  // §14 Own keys left by another account on this device go (they were never sent for this one).
+  const owner = myKeysOwner();
+  if (owner && owner !== res.account.id) clearMyKeys();
   await within(engine.signIn({ token: res.token, account: res.account }), opts.maxMs ?? 8000);
   setOfflineMode(false);
   // signIn stores token + account; set them again in case it is still syncing, so the app opens signed in.
@@ -122,6 +126,8 @@ export async function endSession(engine: Engine) {
  *  `skipLogout` after the account was deleted (the session is gone already). */
 export async function signOut(engine: Engine, opts: { skipLogout?: boolean } = {}) {
   const token = engine.settings().token;
+  // §14 Own keys never outlive the sign-out on this device (removed first, even if the rest is slow).
+  clearMyKeys();
   if (token && !opts.skipLogout) await within(authCall({ action: 'logout' }, token), 3000);
   setOfflineMode(false);
   await engine.signOut();

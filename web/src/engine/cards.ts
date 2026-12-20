@@ -28,6 +28,7 @@ import {
   REVIEW_CAP,
   type Core,
 } from './session';
+import { buildRead, canReadInLadder, readDeck, readDeckPlan } from './read';
 import type { CardRec, SrsState } from './srs';
 import { splitCardId } from './srs';
 import type { Card, CardType, Deck, DeckOverview, DeckStats, FunStats, MatchRound, Word } from './types';
@@ -194,8 +195,9 @@ export interface KindChoice {
   weight: number;
 }
 
-/** Kinds a (word, type) card may be shown as now, with weights (CONTRACTS §10 card ladder). */
-export function ladderKinds(core: Pick<Core, 'srs'>, w: Word, type: CardType, allowIntro: boolean): KindChoice[] {
+/** Kinds a (word, type) card may be shown as now, with weights (CONTRACTS §10 card ladder). ⑫ read needs the pack
+ *  (a sentence must fit); without one in `core` it is left out. */
+export function ladderKinds(core: Pick<Core, 'srs'> & Partial<Pick<Core, 'pack'>>, w: Word, type: CardType, allowIntro: boolean): KindChoice[] {
   const rec = core.srs.card(w.id, type);
   const one = (kind: CardKind): KindChoice[] => [{ kind, weight: 1 }];
   if (rec?.seeded && !rec.verified && (type === 'recog' || type === 'listen' || type === 'cloze')) return one('verify');
@@ -212,15 +214,29 @@ export function ladderKinds(core: Pick<Core, 'srs'>, w: Word, type: CardType, al
               { kind: 'flip', weight: 0.4 },
             ]
           : one('flip');
+      // ⑫ read: S ≥ 3 d, ③ passed once, and a sentence made of known words
+      const read = canReadInLadder(core, w, rec);
       if (s <= 7)
-        return [
-          { kind: 'meaning', weight: 0.5 },
-          { kind: 'flip', weight: 0.5 },
-        ];
-      return [
-        { kind: 'meaning', weight: 0.8 },
-        { kind: 'flip', weight: 0.2 },
-      ];
+        return read
+          ? [
+              { kind: 'meaning', weight: 0.4 },
+              { kind: 'flip', weight: 0.3 },
+              { kind: 'read', weight: 0.3 },
+            ]
+          : [
+              { kind: 'meaning', weight: 0.5 },
+              { kind: 'flip', weight: 0.5 },
+            ];
+      return read
+        ? [
+            { kind: 'meaning', weight: 0.55 },
+            { kind: 'read', weight: 0.3 },
+            { kind: 'flip', weight: 0.15 },
+          ]
+        : [
+            { kind: 'meaning', weight: 0.8 },
+            { kind: 'flip', weight: 0.2 },
+          ];
     }
     case 'listen':
       return [
@@ -260,6 +276,7 @@ export function pickKind(choices: KindChoice[], avoid: CardKind | null, rnd: () 
 /** Fallbacks when a builder can't make its card (too few distractors…). */
 const FALLBACK: Partial<Record<CardKind, CardKind[]>> = {
   meaning: ['flip'],
+  read: ['meaning', 'flip'],
   listenpick: ['listen'],
   listen: ['listenpick'],
   reverse: ['build'],
@@ -274,7 +291,8 @@ export function buildCardsCard(core: Core, wordId: string, type: CardType, allow
   const first = pickKind(choices, avoid, core.random);
   if (!first) return null;
   const tried = new Set<CardKind>();
-  const order = [first, ...(FALLBACK[first] ?? [])];
+  // fallbacks: the kind shown last goes last (variety)
+  const order = [first, ...(FALLBACK[first] ?? []).slice().sort((a, b) => Number(a === avoid) - Number(b === avoid))];
   for (const kind of order) {
     if (tried.has(kind)) continue;
     tried.add(kind);
@@ -308,6 +326,8 @@ function buildKind(core: Core, w: Word, type: CardType, kind: CardKind): Card | 
       return buildBuild(core, w);
     case 'cloze':
       return buildCloze(core, w, rec);
+    case 'read':
+      return type === 'recog' ? buildRead(core, w) : null;
     default:
       return null;
   }
@@ -535,14 +555,16 @@ export function buildBuild(core: Core, w: Word): Card | null {
 /* ───────────── decks ───────────── */
 
 export interface DeckPlan {
-  /** Planned (word, type) items, in order. */
-  queue: { wordId: string; type: CardType }[];
+  /** Planned (word, type) items, in order. `practice`: ⑫ extra reading (no schedule change). */
+  queue: { wordId: string; type: CardType; practice?: boolean }[];
   /** New words for intros (lazy: called with how many and which words were already introduced). */
   fresh: (n: number, skip: Set<string>) => Word[];
   /** At most this many intros in the session (on top of the newPerDay budget). */
   freshMax: number;
   /** One intro after this many other cards; 0 = only when nothing else is left. */
   introEvery: number;
+  /** Every card is shown as this kind (⑫ Read sentences deck). */
+  only?: 'read';
 }
 
 /** First cards of newly unlocked types still allowed today. */
@@ -678,6 +700,8 @@ export function deckPlan(core: Core, deck: Deck, size: number): DeckPlan {
       ).slice(0, cap);
       return { queue: due, fresh: freshWhere(core, pred), freshMax: Math.max(0, size - due.length), introEvery: 0 };
     }
+    case 'read':
+      return { queue: readDeckPlan(core, size), fresh: () => [], freshMax: 0, introEvery: 0, only: 'read' };
   }
 }
 
@@ -694,7 +718,7 @@ export function matchRound(core: Pick<Core, 'srs' | 'pack' | 'now' | 'random'>, 
     const e = events[i];
     if (e.ts > now) continue;
     if (e.ts < now - MATCH_WINDOW_MS) break;
-    if (e.kind !== 'review' && e.kind !== 'verify') continue;
+    if (e.kind !== 'review' && e.kind !== 'verify' && e.kind !== 'practice') continue;
     const p = splitCardId(e.cardId);
     if (p && !seen.has(p.wordId)) {
       seen.add(p.wordId);
@@ -823,13 +847,14 @@ export function deckOverview(core: Pick<Core, 'srs' | 'pack' | 'now'>, today: { 
     red,
     levels,
     topics: topicList.map((t) => ({ ...topics.get(t.topic)!, topic: t.topic, en: TOPIC_EN[t.topic] ?? t.topic })),
+    read: readDeck(core).stats,
   };
 }
 
 /** Empty overview (before the content pack loads). */
 export function emptyOverview(): DeckOverview {
   const mk = (): DeckStats => ({ words: 0, fresh: 0, learning: 0, known: 0, due: 0, next: [] });
-  return { today: mk(), red: mk(), levels: Array.from({ length: 7 }, mk), topics: [] };
+  return { today: mk(), red: mk(), levels: Array.from({ length: 7 }, mk), topics: [], read: { ...mk(), sentences: 0 } };
 }
 
 export { recogStability };

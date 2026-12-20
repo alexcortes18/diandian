@@ -75,7 +75,7 @@ it('reports only sync configured without keys', async () => {
   vi.stubEnv('AZURE_FOUNDRY_RESOURCE', '');
   const body = (await (await GET(req('/api/status', { token: user.token }))).json()) as StatusResponse;
   expect(body.ok).toBe(true);
-  expect(body.configured).toEqual({ sync: true, speech: false, talk: false });
+  expect(body.configured).toEqual({ sync: true, speech: false, talk: false, ownKeys: true });
   expect(body.budget).toBeNull();
 });
 
@@ -89,8 +89,20 @@ it('reports configured features and the budget', async () => {
   vi.stubEnv('AI_CAP_USD', '2');
   await store.add(spentKey(Date.now()), 1_700_000, 3600);
   const body = (await (await GET(req('/api/status', { token: user.token }))).json()) as StatusResponse;
-  expect(body.configured).toEqual({ sync: true, speech: true, talk: true });
+  expect(body.configured).toEqual({ sync: true, speech: true, talk: true, ownKeys: true });
   expect(body.budget).toMatchObject({ spentUsd: 1.7, capUsd: 2, warn: true, blocked: false });
+});
+
+it('§14 own keys are accepted without any app key, and OWN_KEYS_ENABLED=false turns them off', async () => {
+  const { user } = await signedIn();
+  vi.stubEnv('AZURE_SPEECH_KEY', '');
+  vi.stubEnv('AZURE_FOUNDRY_RESOURCE', '');
+  vi.stubEnv('AI_ENABLED', 'false');
+  const on = (await (await GET(req('/api/status', { token: user.token }))).json()) as StatusResponse;
+  expect(on.configured).toMatchObject({ speech: false, talk: false, ownKeys: true });
+  vi.stubEnv('OWN_KEYS_ENABLED', 'false');
+  const off = (await (await GET(req('/api/status', { token: user.token }))).json()) as StatusResponse;
+  expect(off.configured.ownKeys).toBe(false);
 });
 
 it('talk is not configured when AI_ENABLED=false, but the budget still shows', async () => {

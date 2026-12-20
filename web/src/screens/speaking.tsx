@@ -1,5 +1,6 @@
 // 03 Speaking: read the sentence aloud. Records with a level ring (startRecording), plays your voice back,
 // scores with /api/speech when the speech key is set, shows the tone check when checkTones() can judge.
+// §14 With an own Azure key (Settings → My keys) scoring uses it ("your key"): no admin switch, no app minutes.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Card, GradeResult, Outcome, Sentence, SpeechScore, Tone, ToneResult } from '../engine/types';
 import { useEngine, useSettings } from '../ui/engine-context';
@@ -8,6 +9,7 @@ import { goBack } from '../ui/router';
 import { HanziText, Pinyin, Ruby } from '../ui/ruby';
 import { useKeys } from '../ui/session-store';
 import { endSession } from '../ui/auth';
+import { useMyKeys } from '../ui/my-keys';
 import { AI_OFF, aiOff, useApiStatus } from '../ui/status';
 import { canRecord, checkTones, play, scoreSpeech, startRecording, stopAudio } from '../ui/voice';
 import type { Recording } from '../engine/types';
@@ -43,7 +45,8 @@ export function SpeakingCard({ card, answer, next, sentenceHint }: {
   const engine = useEngine();
   const settings = useSettings();
   const api = useApiStatus(settings.token);
-  const noAi = aiOff(settings, api);
+  const ownSpeech = useMyKeys(settings.account?.id).speech;
+  const noAi = aiOff(settings, api) && !ownSpeech;
   const [phase, setPhase] = useState<'idle' | 'rec' | 'busy' | 'done'>('idle');
   const [level, setLevel] = useState(0);
   const [result, setResult] = useState<Result | null>(null);
@@ -68,7 +71,11 @@ export function SpeakingCard({ card, answer, next, sentenceHint }: {
   }, []);
   useEffect(() => () => { if (result) URL.revokeObjectURL(result.url); }, [result]);
 
-  const speechReady = !!settings.token && api.speech && !noAi;
+  const acc = (api.result?.ok ? api.result.data.account : null) ?? settings.account;
+  const pending = !!settings.token && acc?.status === 'pending';
+  // §14 your own key needs only an approved account; the app's key needs the server key and the admin's switch
+  const speechReady = !!settings.token && (ownSpeech ? !pending : api.speech && !noAi);
+  const keyNote = ownSpeech ? ' · scored with your Azure key' : speechReady ? " · the app's key" : '';
 
   async function start() {
     setMsg(null);
@@ -95,9 +102,11 @@ export function SpeakingCard({ card, answer, next, sentenceHint }: {
     const tones = checkTones(out.pcm, out.sampleRate, syls.map((s) => s.tone));
     let score: SpeechScore | null = null, scoreError: string | null = null;
     if (speechReady) {
-      const res = await scoreSpeech(out.wav, card.target, settings.token!);
+      const res = await scoreSpeech(out.wav, card.target, settings.token!, ownSpeech);
       if (res.ok) score = res.data;
-      else scoreError = res.status === 0 ? "You're offline, so there's no score this time." : res.error.code === 'limit' ? 'Daily scoring limit reached.'
+      else scoreError = res.status === 0 ? "You're offline, so there's no score this time."
+        : ownSpeech && res.status !== 401 && res.error.code !== 'limit' && res.error.message ? res.error.message
+        : res.error.code === 'limit' ? 'Daily scoring limit reached.'
         : res.error.code === 'forbidden' ? AI_OFF : res.status === 401 ? 'Your session ended. Log in again.' : 'Scoring failed this time.';
       if (!res.ok && res.status === 401) void endSession(engine);
     }
@@ -162,7 +171,8 @@ export function SpeakingCard({ card, answer, next, sentenceHint }: {
           <b className={phase === 'rec' ? '' : 'muted'} style={{ fontWeight: phase === 'rec' ? 600 : 500 }}>
             {phase === 'rec' ? 'Listening… tap to stop' : phase === 'busy' ? 'Checking…' : 'Tap the mic and read it aloud'}
           </b>
-          <small>{msg ?? (speechReady || api.loading ? 'Up to 15 seconds.'
+          <small>{msg ?? (speechReady || api.loading ? `Up to 15 seconds${keyNote}.`
+            : ownSpeech && pending ? 'Your own key works once the admin approves your account. You can still record and listen.'
             : noAi ? `${AI_OFF} You can still record and listen.`
             : !settings.token ? 'Scores need an account (log in from Settings). You can still record and listen.'
             : 'Scores need the speech key. You can still record and listen.')}</small>

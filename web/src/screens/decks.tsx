@@ -12,6 +12,7 @@ import { Icon } from '../ui/icons';
 import { cardsHash, navigate } from '../ui/router';
 import { MyWordsBox } from './words';
 import './home.css';
+import './read.css';
 
 /* ───────────── data helpers ───────────── */
 
@@ -81,20 +82,26 @@ export function CountsHead() {
 const countsLabel = (s: DeckStats) => `${n(s.fresh)} new, ${n(s.learning)} learning, ${n(s.due)} due`;
 
 /** One deck: icon, name, sub line, known bar, counts. Opens the deck's Cards session. */
-export function DeckRow({ icon, title, sub, s, deck, disabled, current }: {
+export function DeckRow({ icon, title, sub, s, deck, disabled, current, bar = true, label, name: nameProp }: {
   icon: ReactNode; title: ReactNode; sub: ReactNode; s: DeckStats; deck: Deck; disabled?: boolean; current?: boolean;
+  /** The deck's name for screen readers when `title` isn't plain text. */
+  name?: string;
+  /** The known/learning bar (off for ⑫ Read sentences, whose words are all known). */
+  bar?: boolean;
+  /** What the counts say to a screen reader (default: new, learning, due). */
+  label?: string;
 }) {
-  const name = typeof title === 'string' ? title : '';
+  const name = typeof title === 'string' ? title : nameProp ?? '';
   return (
     <button type="button" className={`dk-row press${disabled ? ' off' : ''}${current ? ' cur' : ''}`}
       aria-disabled={disabled || undefined}
-      aria-label={`${name}${current ? ' (current level)' : ''}: ${disabled ? 'empty' : countsLabel(s)}`}
+      aria-label={`${name}${current ? ' (current level)' : ''}: ${disabled ? 'empty' : label ?? countsLabel(s)}`}
       onClick={() => { if (!disabled) navigate(cardsHash(deck)); }}>
       <span className="dk-ic" aria-hidden="true">{icon}</span>
       <span className="dk-t">
         <b>{title}</b>
         <small>{sub}</small>
-        <KnownBar s={s} />
+        {bar && <KnownBar s={s} />}
       </span>
       <Counts s={s} />
     </button>
@@ -121,6 +128,21 @@ export function RedRow({ d }: { d: DeckOverview }) {
     <DeckRow deck={{ kind: 'red' }} s={r} title="My red words" disabled={!r.words}
       icon={<span className="ic-red"><i /></span>}
       sub={r.words ? <>{n(r.words)} <span className="lg">words you marked </span>Don’t know</> : <><span className="lg">Mark words Don’t know while reading</span><span className="sh">None marked yet</span></>} />
+  );
+}
+
+/** ⑫ Read sentences: read cards for due words, then extra reading of known words. */
+export function ReadRow({ d }: { d: DeckOverview }) {
+  const r = d.read;
+  if (!r) return null;
+  return (
+    <DeckRow deck={{ kind: 'read' }} s={r} name="Read sentences" disabled={!r.sentences} bar={false}
+      title={<><span className="lg">Read sentences</span><span className="sh">Reading</span></>}
+      label={`about ${n(r.sentences)} sentences you can read, ${n(r.due)} due`}
+      icon={<span className="ic-read" lang="zh-Hant-TW">讀</span>}
+      sub={r.sentences
+        ? <>~{n(r.sentences)} <span className="lg">sentences you can read · {r.due ? `${n(r.due)} due` : 'extra reading'}</span><span className="sh">to read</span></>
+        : <>Learn a few more words first</>} />
   );
 }
 
@@ -331,6 +353,7 @@ export function DecksScreen() {
             <div className="dk-list">
               <TodayRow d={d} />
               <RedRow d={d} />
+              <ReadRow d={d} />
             </div>
             <div className="dk-sep">By level</div>
             <div className="dk-list">

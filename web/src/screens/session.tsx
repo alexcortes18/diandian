@@ -11,6 +11,7 @@ import { BuildCard, FlipCard, ListenPickCard, MeaningCard, ReverseCard, ToneCard
 import { CardsSession } from './cards-session';
 import { ClozeCard } from './cloze';
 import { ListeningCard } from './listening';
+import { ReadCard } from './read';
 import { ReviewCard } from './review';
 import { SpeakingCard } from './speaking';
 import { WordCheckCard, WordIntroCard } from './word';
@@ -43,6 +44,7 @@ export function CardView({ card, cards = false, ...p }: { card: Card; answer: (o
     case 'listenpick': return <ListenPickCard card={card} {...p} />;
     case 'tone': return <ToneCard card={card} {...p} />;
     case 'build': return <BuildCard card={card} {...p} />;
+    case 'read': return <ReadCard card={card} {...p} />;
   }
 }
 

@@ -11,6 +11,7 @@ import {
   type CardKind,
 } from './cards';
 import type { ContentPack } from './content';
+import { buildRead } from './read';
 import { dayStartAfter, dayStartOf, nextDayStart, studyDay, weekDays } from './day';
 import { formatInterval, previewCard, retrievability, type CardRec, type SrsState } from './srs';
 import type {
@@ -614,6 +615,8 @@ export function buildCard(core: Core, wordId: string, type: CardType, allowIntro
 interface QItem {
   wordId: string;
   type: CardType;
+  /** ⑫ extra reading: shown as a practice read card (no schedule change, burying doesn't apply). */
+  practice?: boolean;
 }
 
 export interface SessionOptions {
@@ -626,6 +629,8 @@ export interface SessionOptions {
     introEvery: number;
     /** Practice decks (red/level/topic) may introduce words beyond today's newPerDay (Alex: "cards, cards, learn"). */
     ignoreDailyNew?: boolean;
+    /** Show every card as this kind (⑫ Read sentences deck); items that can't be built are skipped. */
+    only?: 'read';
   };
 }
 
@@ -706,8 +711,18 @@ export class SessionImpl implements Session {
   private usable(item: QItem, now: number): boolean {
     const rec = this.core.srs.card(item.wordId, item.type);
     if (rec?.suspended) return false;
+    if (item.practice) return true; // extra reading reviews nothing, so burying doesn't apply
     if (!this.ignoreBurying.has(item.wordId) && isBuried(this.core.srs, item.wordId, item.type, now)) return false;
     return true;
+  }
+
+  /** Builds the Cards-session card for an item: the ladder, or the deck's only kind (⑫ read). */
+  private buildItem(item: QItem, allowIntro: boolean, avoid: CardKind | null): Card | null {
+    if (this.cards?.only === 'read') {
+      const w = this.core.pack.word(item.wordId);
+      return w && item.type === 'recog' ? buildRead(this.core, w, { practice: item.practice }) : null;
+    }
+    return buildCardsCard(this.core, item.wordId, item.type, allowIntro, avoid);
   }
 
   async next(): Promise<Card | null> {
@@ -770,7 +785,9 @@ export class SessionImpl implements Session {
     };
     const kindsOf = (item: QItem): CardKind[] => {
       const w = this.core.pack.word(item.wordId);
-      return w ? ladderKinds(this.core, w, item.type, true).map((k) => k.kind) : [];
+      if (!w) return [];
+      if (cards.only) return [cards.only];
+      return ladderKinds(this.core, w, item.type, true).map((k) => k.kind);
     };
 
     // candidates: learning steps due now (first), then the next few usable queue items
@@ -803,7 +820,7 @@ export class SessionImpl implements Session {
       if (i >= 0) list.splice(i, 1);
     };
     const tryBuild = (c: Cand, avoidKind: CardKind | null): Card | null => {
-      const card = buildCardsCard(this.core, c.item.wordId, c.item.type, c.from === 'queue', avoidKind);
+      const card = this.buildItem(c.item, c.from === 'queue', avoidKind);
       remove(c);
       return card ? serve(card, c.from === 'learning') : null;
     };
@@ -831,14 +848,14 @@ export class SessionImpl implements Session {
       const l = this.learning[0];
       if (l.due > now + LEARN_AHEAD_MS) break;
       this.learning.shift();
-      const card = buildCardsCard(this.core, l.wordId, l.type, false, avoid);
+      const card = this.buildItem(l, false, avoid);
       if (card) return serve(card, true);
     }
     // queue items left behind by the lookahead
     while (this.queue.length) {
       const item = this.queue.shift()!;
       if (!this.usable(item, now)) continue;
-      const card = buildCardsCard(this.core, item.wordId, item.type, true, avoid);
+      const card = this.buildItem(item, true, avoid);
       if (card) return serve(card, false);
     }
     return null;
@@ -958,7 +975,7 @@ export function createSession(core: Core, mode: SessionMode, opts: { deck?: Deck
       const size = opts.size !== undefined && Number.isFinite(opts.size) && opts.size > 0 ? Math.floor(opts.size) : CARDS_SIZE;
       const plan = deckPlan(core, opts.deck ?? { kind: 'today' }, size);
       return new SessionImpl(core, mode, plan.queue, {
-        cards: { fresh: plan.fresh, freshMax: plan.freshMax, introEvery: plan.introEvery, ignoreDailyNew: (opts.deck?.kind ?? 'today') !== 'today' },
+        cards: { fresh: plan.fresh, freshMax: plan.freshMax, introEvery: plan.introEvery, ignoreDailyNew: (opts.deck?.kind ?? 'today') !== 'today', only: plan.only },
       });
     }
     case 'verify': {
