@@ -13,7 +13,7 @@ import { ClozeCard } from './cloze';
 import { ListeningCard } from './listening';
 import { ReviewCard } from './review';
 import { SpeakingCard } from './speaking';
-import { WordIntroCard } from './word';
+import { WordCheckCard, WordIntroCard } from './word';
 
 export interface CardProps<K extends Card['kind']> {
   card: Extract<Card, { kind: K }>;
@@ -37,7 +37,7 @@ export function CardView({ card, cards = false, ...p }: { card: Card; answer: (o
     case 'cloze': return <ClozeCard card={card} {...p} />;
     case 'listen': return <ListeningCard card={card} {...p} />;
     case 'speak': return <SpeakingCard card={card} {...p} />;
-    case 'verify': return <VerifyCard card={card} {...p} />;
+    case 'verify': return <WordCheckCard card={card} {...p} />;
     case 'meaning': return <MeaningCard card={card} {...p} />;
     case 'reverse': return <ReverseCard card={card} {...p} />;
     case 'listenpick': return <ListenPickCard card={card} {...p} />;
@@ -171,17 +171,3 @@ function ClassicSession({ mode, panel = false, onFinished }: { mode: SessionMode
   );
 }
 
-/** Placement-seeded check (Wave 2 placement makes these). Kept minimal: do you know it? */
-function VerifyCard({ card, answer, next }: CardProps<'verify'>) {
-  const [busy, setBusy] = useState(false);
-  const go = async (known: boolean) => { setBusy(true); await answer({ kind: 'verify', known }); next(); };
-  return (
-    <div className="card fade-in">
-      <div className="stage"><div className="headword"><div className="h">{card.word.hanzi}</div><div className="mean">Do you know this word?</div></div></div>
-      <div className="dock split">
-        <Button variant="soft" disabled={busy} onClick={() => go(false)}>Not sure</Button>
-        <Button disabled={busy} onClick={() => go(true)}>I know it</Button>
-      </div>
-    </div>
-  );
-}

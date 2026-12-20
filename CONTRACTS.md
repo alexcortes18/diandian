@@ -226,6 +226,8 @@ Alex: "I want to focus on vocabulary: cards, cards, and learn. Something like An
 | `recall` | recog S ≥ 4 d | ④ English → hanzi; once recall S ≥ 10 d and the word has ≥ 2 characters, alternate with ⑦ build |
 | `cloze` | as before | fill the blank (kept in the mix) |
 
+**Level-test checks (v0.8.1):** a `verify` card (a placement-seeded word, unverified) is shown like a new word, Anki style (`WordCheckCard`, screens/word.tsx, same faces as the intro): the word alone with a "Check" tag ("Your level test says you know this. Tap to check"); tap or Space flips to the back; then **Didn't know** (swipe ←, key 1 → `verify` known: false, back to learning) or **Knew it** (swipe → or ↑, key 3 → known: true, verified).
+
 **I don't know (v0.7.1):** every quiz card (③ meaning, ④ English → hanzi, ⑤ listen & pick, ⑥ tones, ⑦ build, 04 fill blank, 05 listening) has an **I don't know** button (key 0; ⑥ uses ?) so the learner never has to guess. It sends the card's usual outcome with `correct: false` (⑥: `picked: []`) and `dontKnow: true` → graded **Again**; the screen shows the right answer in green and a calm "Here's the answer" sheet (not the red "Not quite"), then Continue. Event data records `idk: true`. ⑦'s old "Give up" is this button.
 
 New words start with the intro card, Anki style (v0.7): the front shows the word alone ("Know it? Tap to check"); tap or Space flips to the back (reading, meaning, example, characters); then **Didn't know · Shaky · Knew it** (buttons, swipe ← ↑ →, keys 1 2 3; Enter on the back = Didn't know). Swiping from the front answers without checking. "Didn't know" then shows ① flip within the session (learning steps). ① and the intro share one `SwipeCard` (screens/cards.tsx); ①'s Forgot / Got it show their next intervals.

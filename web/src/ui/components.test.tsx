@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Card, Grade } from '../engine/types';
 import { ReviewCard } from '../screens/review';
-import { WordIntroCard } from '../screens/word';
+import { WordCheckCard, WordIntroCard } from '../screens/word';
 import { GradeButtons } from './components';
 import { EngineProvider } from './engine-context';
 import { humanInterval, pinyinToZhuyin } from './format';
@@ -66,6 +66,39 @@ describe('format', () => {
     expect(pinyinToZhuyin('yuè')).toBe('ㄩㄝˋ');
     expect(pinyinToZhuyin('de')).toBe('˙ㄉㄜ');
     expect(pinyinToZhuyin('nǚ')).toBe('ㄋㄩˇ');
+  });
+});
+
+describe('Level-test checks, Anki style: the word first, tap to check, then Didn’t know · Knew it', () => {
+  const setup = () => {
+    const engine = createMockEngine({ latency: 0, persist: false });
+    const word = engine.word('w00012')!;
+    const card: Card = { kind: 'verify', cardId: 'w00012:recog', word };
+    const answer = vi.fn(async () => ({ grade: 3 as Grade, capped: false, due: 0, interval: '3d', faded: false, again: false }));
+    const next = vi.fn();
+    render(<EngineProvider engine={engine}><PeekProvider><WordCheckCard card={card} answer={answer} next={next} /></PeekProvider></EngineProvider>);
+    return { answer, next, word };
+  };
+
+  it('front shows only the word; tap shows the meaning and two answers', () => {
+    const { word } = setup();
+    const card = screen.getByTestId('check-card');
+    expect(card.querySelector('.ck-face.front')!.textContent).not.toContain(word.meanings[0]);
+    expect(screen.queryByRole('group', { name: 'Did you know this word?' })).toBeNull();
+    fireEvent.click(card);
+    expect(card.querySelector('.ck-face.back')!.textContent).toContain(word.meanings[0]);
+    const buttons = [...screen.getByRole('group', { name: 'Did you know this word?' }).querySelectorAll('button')];
+    expect(buttons.map((b) => b.textContent)).toEqual(['Didn’t know', 'Knew it']);
+  });
+
+  it('Didn’t know → verify known: false; → (or 3) → known: true; then moves on', async () => {
+    for (const [key, known] of [['ArrowLeft', false], ['ArrowRight', true], ['3', true], ['1', false]] as const) {
+      cleanup();
+      const { answer, next } = setup();
+      await act(async () => { fireEvent.keyDown(window, { key }); });
+      expect(answer).toHaveBeenCalledWith({ kind: 'verify', known });
+      await waitFor(() => expect(next).toHaveBeenCalled());
+    }
   });
 });
 
