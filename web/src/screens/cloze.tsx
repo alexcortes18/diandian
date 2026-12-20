@@ -13,6 +13,7 @@ export function ClozeCard({ card, answer, next }: CardProps<'cloze'>) {
   const { readingMode } = useSettings();
   const [picked, setPicked] = useState<number | null>(null);
   const [hint, setHint] = useState(false);
+  const [idk, setIdk] = useState(false);
   const [busy, setBusy] = useState(false);
   const t0 = useRef(performance.now());
   const { sentence, options, word } = card;
@@ -28,8 +29,19 @@ export function ClozeCard({ card, answer, next }: CardProps<'cloze'>) {
     await answer({ kind: 'choice', correct: i === right, ms, hint, slow: ms > 15000 });
     setBusy(false);
   };
+  /** "I don't know": see the answer instead of guessing (graded Again). */
+  const dontKnow = async () => {
+    if (answered || busy) return;
+    setPicked(-1);
+    setIdk(true);
+    setBusy(true);
+    const ms = Math.round(performance.now() - t0.current);
+    await answer({ kind: 'choice', correct: false, ms, hint, slow: ms > 15000, dontKnow: true });
+    setBusy(false);
+  };
   useKeys({
     '1': () => void choose(0), '2': () => void choose(1), '3': () => void choose(2), '4': () => void choose(3),
+    '0': () => void dontKnow(), '?': () => void dontKnow(),
     Enter: () => answered && !busy && next(), ' ': () => answered && !busy && next(),
   });
 
@@ -70,8 +82,8 @@ export function ClozeCard({ card, answer, next }: CardProps<'cloze'>) {
       {answered ? (
         <div className="sheet" role="status">
           <div className="h">
-            <b className={correct ? 'ok' : 'bad'}>
-              <Icon name={correct ? 'check' : 'close'} size={20} stroke={2.6} />{correct ? 'Correct' : `It's ${word.hanzi}`}
+            <b className={correct ? 'ok' : idk ? 'idk' : 'bad'}>
+              <Icon name={correct ? 'check' : idk ? 'eye' : 'close'} size={20} stroke={correct || !idk ? 2.6 : 2.2} />{correct ? 'Correct' : `It's ${word.hanzi}`}
             </b>
             <button type="button" className="text-btn" onClick={() => navigate(`#/word/${word.id}`)}>Why?</button>
           </div>
@@ -79,7 +91,10 @@ export function ClozeCard({ card, answer, next }: CardProps<'cloze'>) {
           <Button busy={busy} onClick={next} autoFocus>Continue</Button>
         </div>
       ) : (
-        <div className="dock"><div className="keys">1–4 picks · Enter continues</div></div>
+        <div className="dock">
+          <button type="button" className="btn line ck-idk press" disabled={busy} onClick={() => void dontKnow()}>I don’t know</button>
+          <div className="keys">1–4 picks · 0 I don’t know · Enter continues</div>
+        </div>
       )}
     </div>
   );

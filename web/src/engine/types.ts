@@ -279,13 +279,14 @@ export type Outcome =
   /** "Learn it" (known false) · "Rusty" (known true, rusty true: I know it but need to review it) · "I know it" (known true). */
   | { kind: 'intro'; known: boolean; rusty?: boolean }
   | { kind: 'flip'; grade: Grade; ms: number }
-  | { kind: 'choice'; correct: boolean; ms: number; hint?: boolean; replays?: number; slow?: boolean } // cloze, listen
+  /** `dontKnow`: the learner tapped "I don't know" instead of guessing (graded Again, like a wrong answer). */
+  | { kind: 'choice'; correct: boolean; ms: number; hint?: boolean; replays?: number; slow?: boolean; dontKnow?: boolean } // cloze, listen
   | { kind: 'speak'; score: number; tones: number; ms: number }          // score 0–100, tones 0–1 correct fraction
   | { kind: 'verify'; known: boolean }
   /** Tone game: the tone picked for each syllable (aligned with word.tones). */
-  | { kind: 'tone'; picked: Tone[]; ms: number }
+  | { kind: 'tone'; picked: Tone[]; ms: number; dontKnow?: boolean }
   /** Build the word: solved, and how many wrong taps on the way. */
-  | { kind: 'build'; correct: boolean; mistakes: number; ms: number };
+  | { kind: 'build'; correct: boolean; mistakes: number; ms: number; dontKnow?: boolean };
 
 export interface GradeResult {
   grade: Grade;

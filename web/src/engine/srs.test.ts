@@ -171,6 +171,9 @@ describe('grades', () => {
     expect(outcomeGrade({ kind: 'intro' }, { kind: 'intro', known: true })).toBe(4);
     expect(outcomeGrade({ kind: 'flip' }, { kind: 'flip', grade: 2, ms: 1 })).toBe(2);
     expect(outcomeGrade(cloze, { kind: 'choice', correct: false, ms: 1000 })).toBe(1);
+    expect(outcomeGrade(cloze, { kind: 'choice', correct: false, ms: 1000, dontKnow: true })).toBe(1);
+    expect(outcomeGrade({ kind: 'tone', word: { tones: [4, 5] } }, { kind: 'tone', picked: [], ms: 1000, dontKnow: true })).toBe(1);
+    expect(outcomeGrade({ kind: 'tone', word: { tones: [] } }, { kind: 'tone', picked: [], ms: 1000, dontKnow: true })).toBe(1);
     expect(outcomeGrade(cloze, { kind: 'choice', correct: true, ms: 1000 })).toBe(3);
     expect(outcomeGrade(cloze, { kind: 'choice', correct: true, ms: 1000, hint: true })).toBe(2);
     expect(outcomeGrade(cloze, { kind: 'choice', correct: true, ms: 15_001 })).toBe(2);

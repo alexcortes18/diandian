@@ -969,12 +969,13 @@ function outcomeData(o: Outcome): Record<string, unknown> | undefined {
       if (o.hint) d.hint = true;
       if (o.replays !== undefined) d.replays = o.replays;
       if (o.slow) d.slow = true;
+      if (o.dontKnow) d.idk = true;
       return d;
     }
     case 'tone':
-      return { picked: o.picked.slice(0, 12) };
+      return o.dontKnow ? { picked: [], idk: true } : { picked: o.picked.slice(0, 12) };
     case 'build':
-      return { correct: o.correct, mistakes: o.mistakes };
+      return o.dontKnow ? { correct: false, mistakes: o.mistakes, idk: true } : { correct: o.correct, mistakes: o.mistakes };
     case 'flip':
       return undefined;
   }

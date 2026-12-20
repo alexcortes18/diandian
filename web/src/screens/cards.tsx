@@ -27,6 +27,7 @@ type Verdict = 'idle' | 'right' | 'wrong';
  */
 function useAnswerFlow(answer: CardProps<'meaning'>['answer'], next: () => void) {
   const [verdict, setVerdict] = useState<Verdict>('idle');
+  const [idk, setIdk] = useState(false);
   const pending = useRef<Promise<unknown> | null>(null);
   const timer = useRef<number | undefined>(undefined);
   const went = useRef(false);
@@ -40,23 +41,34 @@ function useAnswerFlow(answer: CardProps<'meaning'>['answer'], next: () => void)
     clearTimeout(timer.current);
     try { await pending.current; } finally { nextRef.current(); }
   }, []);
-  const send = useCallback((o: Outcome, right: boolean) => {
+  /** `dontKnow`: "I don't know" — shown like a wrong answer, but without the red "Not quite". */
+  const send = useCallback((o: Outcome, right: boolean, dontKnow = false) => {
     if (pending.current) return;
+    if (dontKnow) setIdk(true);
     setVerdict(right ? 'right' : 'wrong');
     pending.current = answer(o).catch(() => undefined);
     if (right) timer.current = window.setTimeout(() => void go(), AUTO_MS);
   }, [answer, go]);
-  return { verdict, answered: verdict !== 'idle', send, go };
+  return { verdict, answered: verdict !== 'idle', send, go, idk };
 }
 
-/** Bottom of a card: keys hint while answering; a green line after a right answer; the sheet after a wrong one. */
-function Footer({ verdict, onContinue, wrong, idle, keys }: {
+/** "I don't know": instead of guessing, see the answer (graded Again, so the word comes back soon). */
+const IDK_KEYS: readonly KeyHint[] = [['0', 'I don’t know']];
+
+/**
+ * Bottom of a card: "I don't know" + keys hint while answering; a green line after a right answer; the sheet after
+ * a wrong one (or the answer, calmly, after "I don't know").
+ */
+function Footer({ verdict, onContinue, wrong, idle, keys, idk, onDontKnow }: {
   verdict: Verdict; onContinue: () => void; wrong?: ReactNode; idle?: ReactNode; keys?: readonly KeyHint[];
+  idk?: boolean; onDontKnow?: () => void;
 }) {
   if (verdict === 'wrong') {
     return (
       <div className="sheet ck-sheet" role="status">
-        <div className="h"><b className="bad"><Icon name="close" size={20} stroke={2.6} />Not quite</b></div>
+        <div className="h">{idk
+          ? <b className="idk"><Icon name="eye" size={20} stroke={2.2} />Here’s the answer</b>
+          : <b className="bad"><Icon name="close" size={20} stroke={2.6} />Not quite</b>}</div>
         {wrong && <div className="ck-answer">{wrong}</div>}
         <Button onClick={onContinue} autoFocus>Continue</Button>
       </div>
@@ -71,10 +83,13 @@ function Footer({ verdict, onContinue, wrong, idle, keys }: {
       </div>
     );
   }
+  const dontKnow = onDontKnow && (
+    <button type="button" className="btn line ck-idk press" onClick={onDontKnow}>I don’t know</button>
+  );
   return (
     <div className="dock ck-dock">
-      {idle}
-      {keys && <KeyHints hints={keys} />}
+      {idle && dontKnow ? <div className="ck-idk-row">{dontKnow}{idle}</div> : idle ?? dontKnow}
+      {keys && <KeyHints hints={onDontKnow ? [...keys, ...IDK_KEYS] : keys} />}
     </div>
   );
 }
@@ -347,7 +362,13 @@ export function MeaningCard({ card, answer, next }: CardProps<'meaning'>) {
     flow.send({ kind: 'choice', correct: i === card.answer, ms }, i === card.answer);
     say();
   };
-  useKeys({ '1': () => choose(0), '2': () => choose(1), '3': () => choose(2), '4': () => choose(3), Enter: () => void flow.go(), ' ': () => void flow.go(), p: say });
+  const dontKnow = () => {
+    if (flow.answered) return;
+    setPicked(-1);
+    flow.send({ kind: 'choice', correct: false, ms: Math.round(performance.now() - t0.current), dontKnow: true }, false, true);
+    say();
+  };
+  useKeys({ '1': () => choose(0), '2': () => choose(1), '3': () => choose(2), '4': () => choose(3), '0': dontKnow, '?': dontKnow, Enter: () => void flow.go(), ' ': () => void flow.go(), p: say });
   return (
     <div className="card ck">
       <div className="stage ck-stage" {...continueOnTap(flow.answered, flow.verdict, flow.go)}>
@@ -367,7 +388,8 @@ export function MeaningCard({ card, answer, next }: CardProps<'meaning'>) {
           </div>
         </div>
       </div>
-      <Footer verdict={flow.verdict} onContinue={() => void flow.go()} wrong={<WordAnswer word={word} />} keys={[...PICK, ['P', 'play']]} />
+      <Footer verdict={flow.verdict} onContinue={() => void flow.go()} wrong={<WordAnswer word={word} />} keys={[...PICK, ['P', 'play']]}
+        idk={flow.idk} onDontKnow={dontKnow} />
     </div>
   );
 }
@@ -407,7 +429,13 @@ export function ReverseCard({ card, answer, next }: CardProps<'reverse'>) {
     flow.send({ kind: 'choice', correct: i === right, ms: Math.round(performance.now() - t0.current) }, i === right);
     say();
   };
-  useKeys({ '1': () => choose(0), '2': () => choose(1), '3': () => choose(2), '4': () => choose(3), Enter: () => void flow.go(), ' ': () => void flow.go() });
+  const dontKnow = () => {
+    if (flow.answered) return;
+    setPicked(-1);
+    flow.send({ kind: 'choice', correct: false, ms: Math.round(performance.now() - t0.current), dontKnow: true }, false, true);
+    say();
+  };
+  useKeys({ '1': () => choose(0), '2': () => choose(1), '3': () => choose(2), '4': () => choose(3), '0': dontKnow, '?': dontKnow, Enter: () => void flow.go(), ' ': () => void flow.go() });
   return (
     <div className="card ck">
       <div className="stage ck-stage" {...continueOnTap(flow.answered, flow.verdict, flow.go)}>
@@ -419,7 +447,8 @@ export function ReverseCard({ card, answer, next }: CardProps<'reverse'>) {
           <HanziTiles options={card.options} right={right} picked={picked} onPick={choose} label="Words" />
         </div>
       </div>
-      <Footer verdict={flow.verdict} onContinue={() => void flow.go()} wrong={<WordAnswer word={word} />} keys={PICK} />
+      <Footer verdict={flow.verdict} onContinue={() => void flow.go()} wrong={<WordAnswer word={word} />} keys={PICK}
+        idk={flow.idk} onDontKnow={dontKnow} />
     </div>
   );
 }
@@ -450,8 +479,14 @@ export function ListenPickCard({ card, answer, next }: CardProps<'listenpick'>) 
     const ms = Math.round(performance.now() - (t0.current ?? performance.now()));
     flow.send({ kind: 'choice', correct: i === right, ms, replays: Math.max(0, plays.current - 1), slow: slow.current }, i === right);
   };
+  const dontKnow = () => {
+    if (flow.answered) return;
+    setPicked(-1);
+    const ms = Math.round(performance.now() - (t0.current ?? performance.now()));
+    flow.send({ kind: 'choice', correct: false, ms, replays: Math.max(0, plays.current - 1), slow: slow.current, dontKnow: true }, false, true);
+  };
   useKeys({
-    '1': () => choose(0), '2': () => choose(1), '3': () => choose(2), '4': () => choose(3),
+    '1': () => choose(0), '2': () => choose(1), '3': () => choose(2), '4': () => choose(3), '0': dontKnow, '?': dontKnow,
     r: () => void listen(), s: () => void listen(0.8), Enter: () => void flow.go(), ' ': () => void flow.go(),
   });
   return (
@@ -473,7 +508,8 @@ export function ListenPickCard({ card, answer, next }: CardProps<'listenpick'>) 
           <HanziTiles options={card.options} right={right} picked={picked} onPick={choose} label="Which word did you hear?" />
         </div>
       </div>
-      <Footer verdict={flow.verdict} onContinue={() => void flow.go()} wrong={<WordAnswer word={word} />} keys={[['R', 'replay'], ['S', 'slower'], ['1–4', 'pick']]} />
+      <Footer verdict={flow.verdict} onContinue={() => void flow.go()} wrong={<WordAnswer word={word} />} keys={[['R', 'replay'], ['S', 'slower'], ['1–4', 'pick']]}
+        idk={flow.idk} onDontKnow={dontKnow} />
     </div>
   );
 }
@@ -521,6 +557,12 @@ export function ToneCard({ card, answer, next }: CardProps<'tone'>) {
     flow.send({ kind: 'tone', picked: full, ms: Math.round(performance.now() - t0.current) }, right);
     say();
   };
+  const dontKnow = () => {
+    if (checked) return;
+    setChecked(true);
+    flow.send({ kind: 'tone', picked: [], ms: Math.round(performance.now() - t0.current), dontKnow: true }, false, true);
+    say();
+  };
   const keyPick = (t: Tone) => {
     const i = rows.find((r) => picked[r] === null);
     if (i !== undefined) pick(i, t);
@@ -531,7 +573,7 @@ export function ToneCard({ card, answer, next }: CardProps<'tone'>) {
   };
   useKeys({
     '1': () => keyPick(1), '2': () => keyPick(2), '3': () => keyPick(3), '4': () => keyPick(4), '5': () => keyPick(5), '0': () => keyPick(5),
-    Backspace: undo, Enter: () => (checked ? void flow.go() : check()), ' ': () => checked && void flow.go(),
+    Backspace: undo, Enter: () => (checked ? void flow.go() : check()), ' ': () => checked && void flow.go(), '?': dontKnow,
   });
 
   return (
@@ -565,7 +607,8 @@ export function ToneCard({ card, answer, next }: CardProps<'tone'>) {
       <Footer verdict={flow.verdict} onContinue={() => void flow.go()}
         wrong={<WordAnswer word={word} />}
         idle={<Button disabled={!ready} onClick={check}>Check</Button>}
-        keys={[['1–4', 'tone'], ['5', 'neutral'], ['⌫', 'undo'], ['Enter', 'check']]} />
+        keys={[['1–4', 'tone'], ['5', 'neutral'], ['⌫', 'undo'], ['Enter', 'check'], ['?', 'I don’t know']]}
+        idk={flow.idk} onDontKnow={dontKnow} />
     </div>
   );
 }
@@ -603,10 +646,10 @@ export function BuildCard({ card, answer, next }: CardProps<'build'>) {
   const giveUp = () => {
     if (done) return;
     setGaveUp(true);
-    flow.send({ kind: 'build', correct: false, mistakes, ms: Math.round(performance.now() - t0.current) }, false);
+    flow.send({ kind: 'build', correct: false, mistakes, ms: Math.round(performance.now() - t0.current), dontKnow: true }, false, true);
     say();
   };
-  const keys: Record<string, () => void> = { Backspace: () => undoFrom(Math.max(0, placed.length - 1)), Enter: () => void flow.go(), ' ': () => void flow.go() };
+  const keys: Record<string, () => void> = { Backspace: () => undoFrom(Math.max(0, placed.length - 1)), Enter: () => void flow.go(), ' ': () => void flow.go(), '0': giveUp, '?': giveUp };
   card.tiles.slice(0, 9).forEach((_, i) => { keys[String(i + 1)] = () => tap(i); });
   useKeys(keys);
 
@@ -642,11 +685,11 @@ export function BuildCard({ card, answer, next }: CardProps<'build'>) {
           </div>
           <div className="ck-build-foot">
             <span className="ck-mistakes" aria-live="polite">{mistakes ? `${mistakes} wrong tap${mistakes > 1 ? 's' : ''}` : ''}</span>
-            {!done && <button type="button" className="text-btn" onClick={giveUp}>Give up</button>}
           </div>
         </div>
       </div>
-      <Footer verdict={flow.verdict} onContinue={() => void flow.go()} wrong={<WordAnswer word={word} />} keys={[['1–9', 'tap a character'], ['⌫', 'undo']]} />
+      <Footer verdict={flow.verdict} onContinue={() => void flow.go()} wrong={<WordAnswer word={word} />} keys={[['1–9', 'tap a character'], ['⌫', 'undo']]}
+        idk={flow.idk} onDontKnow={giveUp} />
     </div>
   );
 }

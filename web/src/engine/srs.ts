@@ -500,7 +500,8 @@ export function outcomeGrade(card: { kind: Card['kind']; word?: { tones: Tone[] 
       return 3;
     }
     case 'tone': {
-      // ⑥: all right = Good; one wrong of ≥ 2 syllables = Hard; otherwise Again; never Easy
+      // ⑥: all right = Good; one wrong of ≥ 2 syllables = Hard; otherwise Again; never Easy. "I don't know" = Again.
+      if (o.dontKnow) return 1;
       const { wrong, graded } = toneMistakes(card.word?.tones ?? [], o.picked);
       if (graded === 0) return 3;
       if (wrong === 0) return 3;

@@ -417,6 +417,11 @@ rt { font-family: var(--latin); font-size: max(.42em, 10.5px); font-weight: 500;
 .sheet .h { display: flex; justify-content: space-between; align-items: center; }
 .sheet .h b { font-size: 17px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
 .sheet .h b.ok { color: var(--good); } .sheet .h b.bad { color: var(--bad); }
+.sheet:has(.h b.idk) { background: var(--accent-soft); }
+.sheet .h b.idk { color: var(--accent); }
+/* "I don't know" (§10): a quiet full-width button under the options; beside Check where a card has one. */
+.btn.ck-idk { width: 100%; color: var(--ink2); font-weight: 600; }
+.ck-idk-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .sheet .tr { font-size: 15px; color: var(--ink2); margin: 6px 0 18px; }
 .sheet .tx { font-size: 20px; line-height: 2; margin-top: 6px; }
 .sheet .tx + .tr { margin-top: 0; }

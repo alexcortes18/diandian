@@ -115,6 +115,27 @@ describe('③ meaning: instant feedback and auto-advance', () => {
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Continue' })); });
     expect(next2).toHaveBeenCalledTimes(1);
   });
+
+  it('I don’t know (button or 0): shows the right option and the answer calmly, waits for Continue', async () => {
+    const engine = mock();
+    const word = engine.word('w00008')!;
+    const card: Card = { kind: 'meaning', cardId: 'w00008:recog', word, options: ['to want', 'to like', 'to know', 'to wash'], answer: 1 };
+    for (const how of ['button', 'key'] as const) {
+      cleanup();
+      const answer = vi.fn(async () => RESULT);
+      const next = vi.fn();
+      wrap(engine, <MeaningCard card={card} answer={answer} next={next} />);
+      if (how === 'button') fireEvent.click(screen.getByRole('button', { name: 'I don’t know' }));
+      else fireEvent.keyDown(window, { key: '0' });
+      expect(answer).toHaveBeenCalledWith(expect.objectContaining({ kind: 'choice', correct: false, dontKnow: true }));
+      expect(screen.getByRole('button', { name: '2: to like' }).className).toContain('ok');
+      expect(screen.getByRole('button', { name: '1: to want' }).className).not.toContain('bad');
+      expect(screen.getByText('Here’s the answer')).toBeTruthy();
+      expect(screen.queryByText('Not quite')).toBeNull();
+      await wait(900);
+      expect(next).not.toHaveBeenCalled();
+    }
+  });
 });
 
 describe('⑥ tone game', () => {
@@ -178,10 +199,11 @@ describe('⑦ build the word', () => {
     expect(answer).toHaveBeenCalledWith(expect.objectContaining({ kind: 'build', correct: true, mistakes: 1 }));
   });
 
-  it('Give up sends correct: false and reveals the word', () => {
+  it('I don’t know sends correct: false and reveals the word', () => {
     const { answer } = setup();
-    fireEvent.click(screen.getByRole('button', { name: 'Give up' }));
-    expect(answer).toHaveBeenCalledWith(expect.objectContaining({ kind: 'build', correct: false, mistakes: 0 }));
+    fireEvent.click(screen.getByRole('button', { name: 'I don’t know' }));
+    expect(answer).toHaveBeenCalledWith(expect.objectContaining({ kind: 'build', correct: false, mistakes: 0, dontKnow: true }));
+    expect(screen.getByText('Here’s the answer')).toBeTruthy();
     expect(screen.getByRole('button', { name: /Slot 3: 起/ })).toBeTruthy();
   });
 });

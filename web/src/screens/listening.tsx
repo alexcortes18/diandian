@@ -14,6 +14,7 @@ export function ListeningCard({ card, answer, next }: CardProps<'listen'>) {
   const [playing, setPlaying] = useState(false);
   const [sel, setSel] = useState<number | null>(null);
   const [checked, setChecked] = useState(false);
+  const [idk, setIdk] = useState(false);
   const [busy, setBusy] = useState(false);
   const plays = useRef(0);
   const usedSlow = useRef(settings.audioRate === 0.8);
@@ -38,9 +39,20 @@ export function ListeningCard({ card, answer, next }: CardProps<'listen'>) {
     await answer({ kind: 'choice', correct: sel === card.answer, ms, replays: Math.max(0, plays.current - 1), slow: usedSlow.current });
     setBusy(false);
   };
+  /** "I don't know": see the answer instead of guessing (graded Again). */
+  const dontKnow = async () => {
+    if (checked || busy) return;
+    setSel(null);
+    setIdk(true);
+    setBusy(true);
+    setChecked(true);
+    const ms = Math.round(performance.now() - (t0.current ?? performance.now()));
+    await answer({ kind: 'choice', correct: false, ms, replays: Math.max(0, plays.current - 1), slow: usedSlow.current, dontKnow: true });
+    setBusy(false);
+  };
   const pick = (i: number) => { if (!checked && i < card.options.length) setSel(i); };
   useKeys({
-    '1': () => pick(0), '2': () => pick(1), '3': () => pick(2), '4': () => pick(3),
+    '1': () => pick(0), '2': () => pick(1), '3': () => pick(2), '4': () => pick(3), '0': () => void dontKnow(), '?': () => void dontKnow(),
     Enter: () => (checked ? !busy && next() : void check()),
     r: () => void listen(), s: () => setRate((r) => (r === 1 ? 0.8 : 1)),
   });
@@ -77,7 +89,7 @@ export function ListeningCard({ card, answer, next }: CardProps<'listen'>) {
       {checked ? (
         <div className="sheet" role="status">
           <div className="h">
-            <b className={correct ? 'ok' : 'bad'}><Icon name={correct ? 'check' : 'close'} size={20} stroke={2.6} />{correct ? 'Correct' : 'Not quite'}</b>
+            <b className={correct ? 'ok' : idk ? 'idk' : 'bad'}><Icon name={correct ? 'check' : idk ? 'eye' : 'close'} size={20} stroke={correct || !idk ? 2.6 : 2.2} />{correct ? 'Correct' : idk ? 'Here’s the answer' : 'Not quite'}</b>
             <button type="button" className="text-btn" onClick={() => void listen()}>Play again</button>
           </div>
           <div className="tx">{card.sentence ? <SentenceRuby sentence={card.sentence} highlight={card.word.id} /> : <WordRuby word={card.word} support="full" />}</div>
@@ -86,8 +98,11 @@ export function ListeningCard({ card, answer, next }: CardProps<'listen'>) {
         </div>
       ) : (
         <div className="dock">
-          <Button disabled={sel === null} onClick={() => void check()}>Check</Button>
-          <div className="keys">R replays · S slows down · 1–4 picks · Enter checks</div>
+          <div className="ck-idk-row">
+            <button type="button" className="btn line ck-idk press" disabled={busy} onClick={() => void dontKnow()}>I don’t know</button>
+            <Button disabled={sel === null} onClick={() => void check()}>Check</Button>
+          </div>
+          <div className="keys">R replays · S slows down · 1–4 picks · 0 I don’t know · Enter checks</div>
         </div>
       )}
     </div>
