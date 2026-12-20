@@ -331,8 +331,8 @@ describe('⑨ Keep going', () => {
     wrap(engine, <CardsSession deck={{ kind: 'red' }} />);
     await wait(10);
     for (let i = 0; i < 4 && !document.querySelector('.ck-end'); i++) {
-      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'I know it' })); });
-      await wait(230); // the intro card lifts off the deck first
+      await act(async () => { fireEvent.keyDown(window, { key: 'ArrowRight' }); }); // new word: knew it
+      await wait(280); // the card flies off the deck first
     }
     expect(screen.getByText(/Nice work · 2 cards/)).toBeTruthy();
     await wait(10);
@@ -344,8 +344,8 @@ describe('⑨ Keep going', () => {
     await engine.mark('w00014', false, 'test');
     wrap(engine, <CardsSession deck={{ kind: 'level', level: 1 }} />); // 計程車 only
     await wait(10);
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Learn it' })); });
-    await wait(10);
+    await act(async () => { fireEvent.keyDown(window, { key: 'ArrowLeft' }); }); // new word: didn't know → learn it
+    await wait(280);
     // Learn it brings the word back as ① later; the mock queues it, so answer it to finish
     for (let i = 0; i < 4 && !document.querySelector('.ck-end'); i++) {
       if (document.querySelector('.ck-flip')) fireEvent.keyDown(window, { key: 'ArrowRight' });

@@ -69,7 +69,7 @@ describe('format', () => {
   });
 });
 
-describe('Word intro: I know it · Rusty · Learn it', () => {
+describe('New words, Anki style: the word first, tap to check, then Didn’t know · Shaky · Knew it', () => {
   const setup = () => {
     const engine = createMockEngine({ latency: 0, persist: false });
     const word = engine.word('w00012')!;
@@ -77,42 +77,48 @@ describe('Word intro: I know it · Rusty · Learn it', () => {
     const answer = vi.fn(async () => ({ grade: 3 as Grade, capped: false, due: 0, interval: '10m', faded: false, again: true }));
     const next = vi.fn();
     render(<EngineProvider engine={engine}><PeekProvider><WordIntroCard card={card} answer={answer} next={next} /></PeekProvider></EngineProvider>);
-    return { answer, next };
+    return { answer, next, word };
   };
 
-  it('shows three choices, Learn it is the primary', () => {
-    setup();
-    const group = screen.getByRole('group', { name: 'Do you know this word?' });
-    const buttons = [...group.querySelectorAll('button')];
-    expect(buttons.map((b) => b.textContent)).toEqual(['I know it', 'Rusty', 'Learn it']);
-    expect(buttons[2].className).not.toContain('soft');
-    expect(buttons[1].className).toContain('soft');
+  it('front: the word alone on a card on the deck, no answer buttons yet', () => {
+    const { word } = setup();
+    const card = screen.getByTestId('intro-card');
+    expect(card.getAttribute('aria-roledescription')).toBe('flash card');
+    expect(card.parentElement?.querySelector('.ck-stack')).not.toBeNull();
+    const front = card.querySelector('.ck-face.front')!;
+    expect(front.textContent).toContain('New word');
+    expect(front.textContent).toContain(word.hanzi);
+    expect(front.textContent).not.toContain(word.meanings[0]);
+    expect(screen.queryByRole('group', { name: 'Did you know this word?' })).toBeNull();
   });
 
-  it('Rusty answers known + rusty', async () => {
+  it('tap checks: the back shows the meaning and three answers, Knew it last', () => {
+    const { word } = setup();
+    fireEvent.click(screen.getByTestId('intro-card'));
+    expect(screen.getByTestId('intro-card').querySelector('.ck-face.back')!.textContent).toContain(word.meanings[0]);
+    const buttons = [...screen.getByRole('group', { name: 'Did you know this word?' }).querySelectorAll('button')];
+    expect(buttons.map((b) => b.textContent)).toEqual(['Didn’t know', 'Shaky', 'Knew it']);
+  });
+
+  it('Shaky answers known + rusty, then moves on', async () => {
     const { answer, next } = setup();
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Rusty' })); });
+    fireEvent.click(screen.getByTestId('intro-card'));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Shaky' })); });
     expect(answer).toHaveBeenCalledWith({ kind: 'intro', known: true, rusty: true });
     await waitFor(() => expect(next).toHaveBeenCalled());
   });
 
-  it('shows the word on a card on the deck', () => {
-    setup();
-    const card = screen.getByTestId('intro-card');
-    expect(card.getAttribute('aria-roledescription')).toBe('flash card');
-    expect(card.textContent).toContain('New word');
-    expect(card.parentElement?.querySelector('.ck-stack')).not.toBeNull();
-  });
-
-  it('keys: K = I know it, R = Rusty, Space = Learn it', async () => {
-    for (const [key, outcome] of [
-      ['k', { kind: 'intro', known: true }],
-      ['r', { kind: 'intro', known: true, rusty: true }],
-      [' ', { kind: 'intro', known: false }],
+  it('keys: ← didn’t know, ↑ shaky, → knew it (also from the front), Enter on the back = didn’t know', async () => {
+    for (const [keys, outcome] of [
+      [['ArrowLeft'], { kind: 'intro', known: false }],
+      [['ArrowUp'], { kind: 'intro', known: true, rusty: true }],
+      [['ArrowRight'], { kind: 'intro', known: true }],
+      [['k'], { kind: 'intro', known: true }],
+      [[' ', 'Enter'], { kind: 'intro', known: false }],
     ] as const) {
       cleanup();
       const { answer } = setup();
-      await act(async () => { fireEvent.keyDown(window, { key }); });
+      for (const key of keys) await act(async () => { fireEvent.keyDown(window, { key }); });
       expect(answer).toHaveBeenCalledWith(outcome);
     }
   });

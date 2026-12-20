@@ -72,7 +72,7 @@ After a review, the word's other card types wait until the next study day (sibli
 
 | Outcome | 1 Again | 2 Hard | 3 Good | 4 Easy |
 |---|---|---|---|---|
-| `intro` | | **Rusty** ("I know it but need to review it"): learning steps, back in a few minutes, then a short interval | **Learn it** (enters learning steps) | **I know it** |
+| `intro` | | **Shaky** (`rusty`, "I know it but need to review it"; swipe ↑): learning steps, back in a few minutes, then a short interval | **Didn't know** (`known: false`, swipe ←: enters learning steps) | **Knew it** (`known: true`, swipe →) |
 | `flip` | self-graded | | | |
 | `choice` (cloze) | wrong | right with hint, or > 15 s | right | never |
 | `choice` (listen) | wrong | right after ≥ 2 replays, or at 0.8× | right | right, first play, < 3 s |
@@ -226,7 +226,7 @@ Alex: "I want to focus on vocabulary: cards, cards, and learn. Something like An
 | `recall` | recog S ≥ 4 d | ④ English → hanzi; once recall S ≥ 10 d and the word has ≥ 2 characters, alternate with ⑦ build |
 | `cloze` | as before | fill the blank (kept in the mix) |
 
-New words still start with the intro card (I know it · Rusty · Learn it); "Learn it" then shows ① flip within the session (learning steps).
+New words start with the intro card, Anki style (v0.7): the front shows the word alone ("Know it? Tap to check"); tap or Space flips to the back (reading, meaning, example, characters); then **Didn't know · Shaky · Knew it** (buttons, swipe ← ↑ →, keys 1 2 3; Enter on the back = Didn't know). Swiping from the front answers without checking. "Didn't know" then shows ① flip within the session (learning steps). ① and the intro share one `SwipeCard` (screens/cards.tsx); ①'s Forgot / Got it show their next intervals.
 
 **Auto-grading** (on top of §3; peek cap and Don't-know cap still apply):
 

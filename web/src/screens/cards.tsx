@@ -122,43 +122,55 @@ export const hzLen = (hanzi: string) => ({ ['--n' as string]: Math.max(1, [...ha
 
 const PICK: readonly KeyHint[] = [['1–4', 'pick'], ['Enter', 'continue']];
 
-/* ───────────── ① flip card (swipe) ───────────── */
+/* ───────────── ① flip card and new words: flip, then swipe (Anki: Show answer → grade) ───────────── */
 
-const STAMP: Record<Swipe, string> = { left: 'Forgot', right: 'Got it', up: 'Too easy' };
-const GRADE_OF: Record<Swipe, Grade> = { left: 1, right: 3, up: 4 };
-const HOLD_EASY_MS = 550;
-const FLIP_FRONT_KEYS: readonly KeyHint[] = [['Space', 'flip'], ['←', 'Forgot'], ['→', 'Got it'], ['↑', 'Too easy']];
-const FLIP_BACK_KEYS: readonly KeyHint[] = [['←', 'Forgot'], ['→', 'Got it'], ['↑', 'Too easy'], ['P', 'play']];
+export interface SwipeApi {
+  flipped: boolean;
+  gone: Swipe | null;
+  /** Answers in that direction: the card flies off, the answer saves, then the next card comes. */
+  commit: (s: Swipe) => Promise<void>;
+  flip: () => void;
+}
 
-export function FlipCard({ card, answer, next }: CardProps<'flip'>) {
+/**
+ * A card on the deck. Tap (or Space) flips it; swipe left / right / up answers it, from either side.
+ * Shared by ① and new words, which differ only in their faces, stamps, answers, dock and keys.
+ */
+export function SwipeCard({ front, back, label, stamps, onSwipe, next, dock, keys, testId = 'flip-card', className = '' }: {
+  front: ReactNode;
+  back: (flipped: boolean) => ReactNode;
+  label: (flipped: boolean) => string;
+  stamps: Record<Swipe, string>;
+  /** Saves the answer for that direction (ms = time on the card). */
+  onSwipe: (s: Swipe, ms: number) => Promise<unknown>;
+  next: () => void;
+  dock: (api: SwipeApi) => ReactNode;
+  keys: (api: SwipeApi) => Record<string, () => void>;
+  testId?: string;
+  className?: string;
+}) {
   const reduced = useReducedMotion();
-  const mac = useMedia(MAC);
-  const say = useSay(card.word);
-  const { word, sentence } = card;
   const [flipped, setFlipped] = useState(false);
   const [drag, setDrag] = useState<{ dx: number; dy: number } | null>(null);
   const [gone, setGone] = useState<Swipe | null>(null);
-  const [holding, setHolding] = useState(false);
   const t0 = useRef(performance.now());
   const start = useRef<{ x: number; y: number; t: number; id: number; moved: boolean } | null>(null);
   const suppressClick = useRef(false);
-  const holdTimer = useRef<number | undefined>(undefined);
   const el = useRef<HTMLDivElement>(null);
-  useEffect(() => () => clearTimeout(holdTimer.current), []);
 
   const goneRef = useRef(false);
   const commit = useCallback(async (s: Swipe) => {
     if (goneRef.current) return;
     goneRef.current = true;
-    clearTimeout(holdTimer.current);
     setGone(s);
     setDrag(null);
-    const saved = answer({ kind: 'flip', grade: GRADE_OF[s], ms: Math.round(performance.now() - t0.current) }).catch(() => undefined);
+    const saved = onSwipe(s, Math.round(performance.now() - t0.current)).catch(() => undefined);
     await Promise.all([saved, new Promise((r) => setTimeout(r, reduced ? 0 : 230))]);
     next();
-  }, [answer, next, reduced]);
+  }, [onSwipe, next, reduced]);
 
-  const flip = () => { if (!goneRef.current) setFlipped((f) => !f); };
+  const flip = useCallback(() => { if (!goneRef.current) setFlipped((f) => !f); }, []);
+  const api: SwipeApi = { flipped, gone, commit, flip };
 
   const onPointerDown = (e: React.PointerEvent) => {
     if (gone || (e.pointerType === 'mouse' && e.button !== 0)) return;
@@ -187,24 +199,7 @@ export function FlipCard({ card, answer, next }: CardProps<'flip'>) {
     if (!flipped && !(e.target as Element).closest?.('button, a')) flip();
   };
 
-  useKeys({
-    ' ': flip, ArrowLeft: () => void commit('left'), ArrowRight: () => void commit('right'), ArrowUp: () => void commit('up'),
-    Enter: () => (flipped ? void commit('right') : flip()), p: say,
-    '1': () => void commit('left'), '3': () => void commit('right'), '4': () => void commit('up'),
-  });
-
-  // Hold "Got it" for "too easy".
-  const holdStart = () => {
-    setHolding(true);
-    holdTimer.current = window.setTimeout(() => { holdTimer.current = undefined; setHolding(false); void commit('up'); }, HOLD_EASY_MS);
-  };
-  const holdEnd = (fire: boolean) => {
-    if (holdTimer.current === undefined) return;
-    clearTimeout(holdTimer.current);
-    holdTimer.current = undefined;
-    setHolding(false);
-    if (fire) void commit('right');
-  };
+  useKeys(keys(api));
 
   const dx = drag?.dx ?? 0, dy = drag?.dy ?? 0;
   const lean = drag ? swipeDecision(dx, dy, 1000) : null;
@@ -215,7 +210,7 @@ export function FlipCard({ card, answer, next }: CardProps<'flip'>) {
   }
 
   return (
-    <div className="card ck ck-flipcard">
+    <div className={`card ck ck-flipcard${className ? ` ${className}` : ''}`}>
       <div className="stage ck-stage">
         <div className="ck-col ck-flip-col">
           <div className="ck-deck">
@@ -224,61 +219,108 @@ export function FlipCard({ card, answer, next }: CardProps<'flip'>) {
               style={{ transform: transform || undefined, opacity: gone && reduced ? 0 : undefined }}
               onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp}
               onPointerCancel={() => { start.current = null; setDrag(null); }}
-              onClick={onClick} data-testid="flip-card"
-              role="group" aria-roledescription="flash card"
-              aria-label={flipped ? `${word.hanzi}: ${word.meanings[0] ?? ''}. Swipe right if you got it, left if you forgot` : `${word.hanzi}. Tap to flip`}>
+              onClick={onClick} data-testid={testId}
+              role="group" aria-roledescription="flash card" aria-label={label(flipped)}>
               <div className={`ck-inner${flipped ? ' flipped' : ''}`}>
-                <div className="ck-face front" aria-hidden={flipped}>
-                  <BubbleScope disable={word.id}><div className="ck-hz big" style={hzLen(word.hanzi)}><HanziText text={word.hanzi} word={word} /></div></BubbleScope>
-                  <div className="ck-hint">{mac ? 'Click to flip' : 'Tap to flip'}</div>
-                </div>
-                <div className="ck-face back" aria-hidden={!flipped}>
-                  <div className="ck-hz med" style={hzLen(word.hanzi)}><HanziText text={word.hanzi} word={word} /></div>
-                  <div className="ck-py-row">
-                    <span className="ck-py"><Reading word={word} /></span>
-                    <button type="button" className="ck-audio press" aria-label="Play the word (P)" onClick={(e) => { e.stopPropagation(); say(); }} tabIndex={flipped ? 0 : -1}>
-                      <Icon name="sound" size={16} />
-                    </button>
-                  </div>
-                  <div className="ck-mean">{word.meanings.slice(0, 2).join('; ') || '—'}</div>
-                  {sentence && (
-                    <div className="ck-ex">
-                      <div className="s"><SentenceRuby sentence={sentence} highlight={word.id} /></div>
-                      <div className="tr">{sentence.en}</div>
-                    </div>
-                  )}
-                </div>
+                <div className="ck-face front" aria-hidden={flipped}>{front}</div>
+                <div className="ck-face back" aria-hidden={!flipped}>{back(flipped)}</div>
               </div>
               <i className="ck-glow good" style={{ opacity: lean === 'right' || lean === 'up' || gone === 'right' || gone === 'up' ? 1 : dx > 0 ? pull * 0.7 : 0 }} />
               <i className="ck-glow bad" style={{ opacity: lean === 'left' || gone === 'left' ? 1 : dx < 0 ? pull * 0.7 : 0 }} />
-              {(lean || gone) && <span className={`ck-stamp ${lean ?? gone}`}>{STAMP[(lean ?? gone)!]}</span>}
+              {(lean || gone) && <span className={`ck-stamp ${lean ?? gone}`}>{stamps[(lean ?? gone)!]}</span>}
             </div>
           </div>
         </div>
       </div>
-      <div className="dock ck-dock">
-        {flipped ? (
-          <div className="ck-btns">
-            <button type="button" className="btn ck-bad press" disabled={!!gone} onClick={() => void commit('left')}>
-              <Icon name="close" size={18} stroke={2.6} />Forgot
-            </button>
-            <button type="button" className={`btn ck-good press${holding ? ' holding' : ''}`} disabled={!!gone}
-              title="Hold for “too easy”"
-              onPointerDown={holdStart} onPointerUp={() => holdEnd(true)} onPointerLeave={() => holdEnd(false)}
-              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); void commit('right'); } }}
-              onClick={(e) => { if (e.detail === 0) void commit('right'); }}>
-              <Icon name="check" size={18} stroke={2.6} />Got it
-            </button>
-          </div>
-        ) : (
-          <>
-            <button type="button" className="ck-swipe-hint" onClick={flip}>← swipe: forgot · swipe: got it →</button>
-            <button type="button" className="btn line ck-show press" onClick={flip} tabIndex={-1}>Show answer</button>
-          </>
-        )}
-        <KeyHints hints={flipped ? FLIP_BACK_KEYS : FLIP_FRONT_KEYS} />
-      </div>
+      <div className="dock ck-dock">{dock(api)}</div>
     </div>
+  );
+}
+
+const STAMP: Record<Swipe, string> = { left: 'Forgot', right: 'Got it', up: 'Too easy' };
+const GRADE_OF: Record<Swipe, Grade> = { left: 1, right: 3, up: 4 };
+const HOLD_EASY_MS = 550;
+const FLIP_FRONT_KEYS: readonly KeyHint[] = [['Space', 'flip'], ['←', 'Forgot'], ['→', 'Got it'], ['↑', 'Too easy']];
+const FLIP_BACK_KEYS: readonly KeyHint[] = [['←', 'Forgot'], ['→', 'Got it'], ['↑', 'Too easy'], ['P', 'play']];
+
+export function FlipCard({ card, answer, next }: CardProps<'flip'>) {
+  const mac = useMedia(MAC);
+  const say = useSay(card.word);
+  const { word, sentence, intervals } = card;
+  const [holding, setHolding] = useState(false);
+  const holdTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => clearTimeout(holdTimer.current), []);
+  const onSwipe = useCallback((s: Swipe, ms: number) => {
+    clearTimeout(holdTimer.current);
+    return answer({ kind: 'flip', grade: GRADE_OF[s], ms });
+  }, [answer]);
+
+  return (
+    <SwipeCard
+      label={(flipped) => (flipped ? `${word.hanzi}: ${word.meanings[0] ?? ''}. Swipe right if you got it, left if you forgot` : `${word.hanzi}. Tap to flip`)}
+      stamps={STAMP} onSwipe={onSwipe} next={next}
+      keys={({ flipped, commit, flip }) => ({
+        ' ': flip, ArrowLeft: () => void commit('left'), ArrowRight: () => void commit('right'), ArrowUp: () => void commit('up'),
+        Enter: () => (flipped ? void commit('right') : flip()), p: say,
+        '1': () => void commit('left'), '3': () => void commit('right'), '4': () => void commit('up'),
+      })}
+      front={<>
+        <BubbleScope disable={word.id}><div className="ck-hz big" style={hzLen(word.hanzi)}><HanziText text={word.hanzi} word={word} /></div></BubbleScope>
+        <div className="ck-hint">{mac ? 'Click to flip' : 'Tap to flip'}</div>
+      </>}
+      back={(flipped) => <>
+        <div className="ck-hz med" style={hzLen(word.hanzi)}><HanziText text={word.hanzi} word={word} /></div>
+        <div className="ck-py-row">
+          <span className="ck-py"><Reading word={word} /></span>
+          <button type="button" className="ck-audio press" aria-label="Play the word (P)" onClick={(e) => { e.stopPropagation(); say(); }} tabIndex={flipped ? 0 : -1}>
+            <Icon name="sound" size={16} />
+          </button>
+        </div>
+        <div className="ck-mean">{word.meanings.slice(0, 2).join('; ') || '—'}</div>
+        {sentence && (
+          <div className="ck-ex">
+            <div className="s"><SentenceRuby sentence={sentence} highlight={word.id} /></div>
+            <div className="tr">{sentence.en}</div>
+          </div>
+        )}
+      </>}
+      dock={({ flipped, gone, commit, flip }) => {
+        // Hold "Got it" for "too easy".
+        const holdStart = () => {
+          setHolding(true);
+          holdTimer.current = window.setTimeout(() => { holdTimer.current = undefined; setHolding(false); void commit('up'); }, HOLD_EASY_MS);
+        };
+        const holdEnd = (fire: boolean) => {
+          if (holdTimer.current === undefined) return;
+          clearTimeout(holdTimer.current);
+          holdTimer.current = undefined;
+          setHolding(false);
+          if (fire) void commit('right');
+        };
+        return <>
+          {flipped ? (
+            <div className="ck-btns">
+              <button type="button" className="btn ck-bad press" disabled={!!gone} onClick={() => void commit('left')}>
+                <Icon name="close" size={18} stroke={2.6} />Forgot{intervals[1] && <small className="ck-ivl">{intervals[1]}</small>}
+              </button>
+              <button type="button" className={`btn ck-good press${holding ? ' holding' : ''}`} disabled={!!gone}
+                title={`Hold for “too easy”${intervals[4] ? ` (${intervals[4]})` : ''}`}
+                onPointerDown={holdStart} onPointerUp={() => holdEnd(true)} onPointerLeave={() => holdEnd(false)}
+                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); void commit('right'); } }}
+                onClick={(e) => { if (e.detail === 0) void commit('right'); }}>
+                <Icon name="check" size={18} stroke={2.6} />Got it{intervals[3] && <small className="ck-ivl">{intervals[3]}</small>}
+              </button>
+            </div>
+          ) : (
+            <>
+              <button type="button" className="ck-swipe-hint" onClick={flip}>← swipe: forgot · swipe: got it →</button>
+              <button type="button" className="btn line ck-show press" onClick={flip} tabIndex={-1}>Show answer</button>
+            </>
+          )}
+          <KeyHints hints={flipped ? FLIP_BACK_KEYS : FLIP_FRONT_KEYS} />
+        </>;
+      }}
+    />
   );
 }
 

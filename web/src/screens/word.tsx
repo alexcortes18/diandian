@@ -1,20 +1,20 @@
 // 11 Word: new-word intro inside the New words step ("I know it" / "Rusty" / "Learn it"), and word detail
 // (from peeks, search, Progress) at #/word/<id>.
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo } from 'react';
 import type { Outcome, Word, WordState } from '../engine/types';
 import { LEVEL_NAMES } from '../engine/types';
-import { Button, ModeToggle, TopBar } from '../ui/components';
+import { Button, KeyHints, ModeToggle, TopBar, type KeyHint } from '../ui/components';
 import { useEngine, useEngineVersion, useSettings } from '../ui/engine-context';
 import { Icon } from '../ui/icons';
 import { navigate } from '../ui/router';
 import { BubbleScope, HanziText, Pinyin, Reading, SentenceRuby } from '../ui/ruby';
-import { useKeys } from '../ui/session-store';
-import { useReducedMotion } from '../ui/fun';
+import type { Swipe } from '../ui/fun';
+import { MAC, useMedia } from '../ui/media';
 import { humanInterval, shortInterval } from '../ui/format';
 import { play } from '../ui/voice';
 import type { CardProps } from './session';
 import { SpeakingCard } from './speaking';
-import { hzLen, Stack } from './cards';
+import { hzLen, SwipeCard } from './cards';
 
 function memoryLine(st: WordState | null, now = Date.now()): { text: string; isNew: boolean } {
   const recog = st?.cards.find((c) => c.type === 'recog');
@@ -100,102 +100,98 @@ function WordBody({ word, state }: { word: Word; state: WordState | null }) {
   );
 }
 
-/** New words step: the word on a face-up card on the deck, then "Learn it" (learning steps), "Rusty" (I know it
- *  but need to review it: short steps, then a short interval) or "I know it" (Easy). */
-type IntroChoice = 'know' | 'rusty' | 'learn';
-const INTRO_OUT: Record<IntroChoice, Extract<Outcome, { kind: 'intro' }>> = {
-  know: { kind: 'intro', known: true },
-  rusty: { kind: 'intro', known: true, rusty: true },
-  learn: { kind: 'intro', known: false },
+/** New words, Anki style: the word alone first (do you know it?), tap to check, then answer. Swipe left or
+ *  "Didn't know" = learn it (learning steps) · up or "Shaky" = I know it but need to review it (short steps) ·
+ *  right or "Knew it" = known (Easy: back for a real test in about a week). */
+const INTRO_OF: Record<Swipe, Extract<Outcome, { kind: 'intro' }>> = {
+  left: { kind: 'intro', known: false },
+  up: { kind: 'intro', known: true, rusty: true },
+  right: { kind: 'intro', known: true },
 };
+const INTRO_STAMP: Record<Swipe, string> = { left: 'New to me', up: 'Shaky', right: 'Knew it' };
+const INTRO_FRONT_KEYS: readonly KeyHint[] = [['Space', 'check'], ['←', 'didn’t know'], ['→', 'knew it']];
+const INTRO_BACK_KEYS: readonly KeyHint[] = [['1 ←', 'didn’t know'], ['2 ↑', 'shaky'], ['3 →', 'knew it'], ['P', 'play']];
 
 export function WordIntroCard({ card, answer, next }: CardProps<'intro'>) {
   const engine = useEngine();
   const { audioRate } = useSettings();
-  const reduced = useReducedMotion();
+  const mac = useMedia(MAC);
   const { word } = card;
-  const [busy, setBusy] = useState<null | IntroChoice>(null);
-  const examples = word.sentences.map((id) => engine.sentence(id)).filter((s) => !!s).slice(0, 2);
+  const sentence = card.sentence ?? word.sentences.map((id) => engine.sentence(id)).find((s) => !!s);
   const chars = useWordChars(word);
-  const showChars = chars.length > 1 || (chars.length === 1 && chars[0].others.length > 0);
-  const say = () => void play(engine.audioUrl(word), { rate: audioRate, fallbackText: word.hanzi });
-
-  const go = async (choice: IntroChoice) => {
-    if (busy) return;
-    setBusy(choice);
-    // The card lifts off the deck while the answer saves.
-    await Promise.all([answer(INTRO_OUT[choice]), new Promise((r) => setTimeout(r, reduced ? 0 : 200))]);
-    next();
-  };
-  useKeys({
-    Enter: () => void go('learn'), ' ': () => void go('learn'), k: () => void go('know'), r: () => void go('rusty'),
-    '1': () => void go('know'), '2': () => void go('rusty'), '3': () => void go('learn'), p: say,
-  });
+  const say = () => void play(engine.audioUrl(word), { rate: audioRate, fallbackText: word.hanzi }).catch(() => undefined);
+  const onSwipe = useCallback((s: Swipe) => answer(INTRO_OF[s]), [answer]);
+  const tags = (
+    <div className="in-tags">
+      <span className="in-new">New word</span>
+      <span>{LEVEL_NAMES[word.level]}{word.pos ? ` · ${word.pos}` : ''}</span>
+    </div>
+  );
 
   return (
-    <div className="card ck ck-intro">
-      <div className="stage ck-stage">
-        <div className="ck-col in-col">
-          <div className="ck-deck in-deck">
-            <Stack />
-            <BubbleScope hideMarks={word.id}>
-              <div className={`ck-face in-face${busy && !reduced ? ' gone' : ''}`} role="group" aria-roledescription="flash card"
-                aria-label={`New word: ${word.hanzi}`} data-testid="intro-card">
-                <div className="in-tags">
-                  <span className="in-new">New word</span>
-                  <span>{LEVEL_NAMES[word.level]}{word.pos ? ` · ${word.pos}` : ''}</span>
-                </div>
-                <div className="in-hero">
-                  <div className="ck-hz big" style={hzLen(word.hanzi)}><HanziText text={word.hanzi} word={word} /></div>
-                  <div className="ck-py-row">
-                    <span className="ck-py"><Reading word={word} /></span>
-                    <button type="button" className="ck-audio press" aria-label="Play the word (P)" onClick={say}>
-                      <Icon name="sound" size={16} />
-                    </button>
-                  </div>
-                  <div className="ck-mean">{word.meanings.join('; ') || 'No meaning yet'}</div>
-                  {word.senseNote && <div className="in-note">{word.senseNote}</div>}
-                  {word.mainland && <div className="in-note">Mainland: <span className="zh">{word.mainland}</span></div>}
-                </div>
-                {examples.length > 0 && (
-                  <div className="ck-ex in-ex">
-                    {examples.map((s) => (
-                      <div className="ex" key={s.id}>
-                        <div className="s"><SentenceRuby sentence={s} highlight={word.id} /></div>
-                        <div className="tr">{s.en}</div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-                {showChars && (
-                  <div className="in-chars">
-                    {chars.map((ch, i) => (
-                      <div className="ch" key={i}>
-                        <div className="c">{ch.c}</div>
-                        <div className="t">
-                          <Pinyin syl={[ch.syl]} tones={[ch.tone]} />
-                          {ch.meanings.length > 0 && <span className="cmean"> · {ch.meanings.join('; ')}</span>}
-                          {ch.others.length > 0 && <small className="zh"> {ch.others.map((o) => o.hanzi).join(' · ')}</small>}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </BubbleScope>
+    <SwipeCard className="ck-intro" testId="intro-card"
+      label={(flipped) => (flipped ? `${word.hanzi}: ${word.meanings[0] ?? ''}. Did you know it?` : `New word: ${word.hanzi}. Do you know it? Tap to check`)}
+      stamps={INTRO_STAMP} onSwipe={onSwipe} next={next}
+      keys={({ flipped, commit, flip }) => ({
+        ' ': flip, Enter: () => (flipped ? void commit('left') : flip()), p: say,
+        ArrowLeft: () => void commit('left'), ArrowUp: () => void commit('up'), ArrowRight: () => void commit('right'),
+        '1': () => void commit('left'), '2': () => void commit('up'), '3': () => void commit('right'),
+        k: () => void commit('right'), r: () => void commit('up'),
+      })}
+      front={<>
+        {tags}
+        <BubbleScope disable={word.id}><div className="ck-hz big" style={hzLen(word.hanzi)}><HanziText text={word.hanzi} word={word} /></div></BubbleScope>
+        <div className="ck-hint">Know it? {mac ? 'Click' : 'Tap'} to check</div>
+      </>}
+      back={(flipped) => (
+        <BubbleScope hideMarks={word.id}>
+          {tags}
+          <div className="ck-hz med" style={hzLen(word.hanzi)}><HanziText text={word.hanzi} word={word} /></div>
+          <div className="ck-py-row">
+            <span className="ck-py"><Reading word={word} /></span>
+            <button type="button" className="ck-audio press" aria-label="Play the word (P)" onClick={(e) => { e.stopPropagation(); say(); }} tabIndex={flipped ? 0 : -1}>
+              <Icon name="sound" size={16} />
+            </button>
           </div>
-        </div>
-      </div>
-      <div className="dock ck-dock">
-        <div className="intro-btns" role="group" aria-label="Do you know this word?">
-          <Button variant="soft" busy={busy === 'know'} disabled={!!busy} onClick={() => void go('know')}>I know it</Button>
-          <Button variant="soft" busy={busy === 'rusty'} disabled={!!busy} onClick={() => void go('rusty')}
-            title="I know it, but I haven't used it in a while: review it soon">Rusty</Button>
-          <Button busy={busy === 'learn'} disabled={!!busy} onClick={() => void go('learn')}>Learn it</Button>
-        </div>
-        <div className="keys">K I know it · R Rusty, review it soon · Space learns it · P play</div>
-      </div>
-    </div>
+          <div className="ck-mean">{word.meanings.slice(0, 3).join('; ') || 'No meaning yet'}</div>
+          {(word.senseNote || word.mainland) && (
+            <div className="in-note">
+              {word.senseNote}{word.senseNote && word.mainland ? ' · ' : ''}
+              {word.mainland && <>Mainland: <span className="zh">{word.mainland}</span></>}
+            </div>
+          )}
+          {sentence && (
+            <div className="ck-ex">
+              <div className="s"><SentenceRuby sentence={sentence} highlight={word.id} /></div>
+              <div className="tr">{sentence.en}</div>
+            </div>
+          )}
+          {chars.length > 1 && (
+            <div className="in-chars">
+              {chars.slice(0, 4).map((ch) => (
+                <span className="in-ch" key={ch.c}>
+                  <span className="zh">{ch.c}</span> <Pinyin syl={[ch.syl]} tones={[ch.tone]} />
+                  {ch.meanings[0] && <small> {ch.meanings[0]}</small>}
+                </span>
+              ))}
+            </div>
+          )}
+        </BubbleScope>
+      )}
+      dock={({ flipped, gone, commit, flip }) => <>
+        {flipped ? (
+          <div className="intro-btns" role="group" aria-label="Did you know this word?">
+            <button type="button" className="btn ck-bad press" disabled={!!gone} onClick={() => void commit('left')}>Didn’t know</button>
+            <button type="button" className="btn soft press" disabled={!!gone} onClick={() => void commit('up')}
+              title="I know it, but not well: review it soon">Shaky</button>
+            <button type="button" className="btn ck-good press" disabled={!!gone} onClick={() => void commit('right')}>Knew it</button>
+          </div>
+        ) : (
+          <button type="button" className="ck-swipe-hint" onClick={flip}>← swipe: didn’t know · swipe: knew it →</button>
+        )}
+        <KeyHints hints={flipped ? INTRO_BACK_KEYS : INTRO_FRONT_KEYS} />
+      </>}
+    />
   );
 }
 
