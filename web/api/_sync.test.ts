@@ -27,6 +27,17 @@ async function data(res: Response): Promise<SyncResponse> {
 }
 
 describe('guards', () => {
+  it('§13 403 `pending` for an account waiting for approval, before reading the body or writing anything', async () => {
+    const store = new MemoryStore();
+    const pat = await makeUser(store, { status: 'pending' });
+    const before = store.keys();
+    const res = await sync(store, 'A', null, [ev('A')], pat.token);
+    expect(res.status).toBe(403);
+    expect(await errorCode(res)).toBe('pending');
+    const big = await handleSync(req('/api/sync', { json: { deviceId: 'A', cursor: null, events: [], pad: 'x'.repeat(3_100_000) }, token: pat.token }), store, NOW).catch((e: { toResponse(): Response }) => e.toResponse());
+    expect(big.status).toBe(403);
+    expect(store.keys()).toEqual(before);
+  });
   it('401 without a token or with an unknown one', async () => {
     expect((await sync(new MemoryStore(), 'A', null, [], null)).status).toBe(401);
     expect((await sync(new MemoryStore(), 'A', null, [], 'B'.repeat(43))).status).toBe(401);

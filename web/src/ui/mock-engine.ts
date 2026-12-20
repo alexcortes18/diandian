@@ -33,6 +33,9 @@ export interface MockOptions {
   placement?: PlacementResult | null;
   /** Finished level tests to start with, oldest first (default: `placement` alone). */
   history?: PlacementResult[];
+  /** Dev preview of My words (#/words): also start this many more words across the pack (mostly known at various
+   *  strengths, some learning, a few marked Don't know). Default 0. */
+  wallSeed?: number;
 }
 
 const DEFAULT_SETTINGS: Settings = {
@@ -118,6 +121,23 @@ export function createMockEngine(opts: MockOptions = {}): Engine {
     const t0 = today0() + 3 * HOUR;
     ['w00003', 'w00004', 'w00001', 'w00002', 'w00005', 'w00003'].forEach((w, i) =>
       answers.push({ ts: t0 + i * MIN, ms: 7000 + i * 9000, mode: 'review', type: 'recog', grade: 3, intro: false, wordId: w, xp: 10, combo: i + 1 }));
+  }
+  if (opts.wallSeed) {
+    // A learner a few months in: the first words of each level, by list order, mostly known.
+    let left = opts.wallSeed;
+    for (const w of words) {
+      if (left <= 0) break;
+      if (cards.has(`${w.id}:recog` as CardId) || !w.meanings.length || w.level > 3) continue;
+      const h = hash(w.id) % 100;
+      if (h < [10, 25, 70, 92][w.level]) continue; // most of Novice 1–2, some of Level 1, a little of Level 2
+      left--;
+      const k = hash(`${w.id}:s`) % 100; // state, independent of which words were picked
+      if (k < 8) put(w.id, 'recog', 'learning', 0.4, -0.01);
+      else if (k < 50) put(w.id, 'recog', 'review', 24 + (k % 40), 10 + (k % 20));
+      else if (k < 84) put(w.id, 'recog', 'review', 4 + (k % 12), 1 + (k % 6));
+      else put(w.id, 'recog', 'review', 1.2 + (k % 3) * 0.5, -0.1);
+      if (k % 17 === 3) marks.set(w.id, { known: false, ts: now() - k * MIN });
+    }
   }
 
   /* ── scheduling (simplified FSRS stand-in) ── */
@@ -649,6 +669,8 @@ export function createMockEngine(opts: MockOptions = {}): Engine {
       await new Promise((r) => setTimeout(r, latency ? 700 : 0));
       if (typeof navigator !== 'undefined' && navigator.onLine === false) last = { ok: false, pushed: 0, pulled: 0, at: last?.at ?? null, error: 'offline' };
       else if (!settings.token) last = { ok: false, pushed: 0, pulled: 0, at: last?.at ?? null, error: 'unauthorized' };
+      // §13 waiting for approval: the answers stay here
+      else if (settings.account?.status === 'pending') last = { ok: false, pushed: 0, pulled: 0, at: last?.at ?? null, error: 'pending' };
       else { last = { ok: true, pushed: unsynced, pulled: 0, at: now() }; unsynced = 0; }
       emit();
       return last;

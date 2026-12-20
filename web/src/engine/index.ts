@@ -679,6 +679,7 @@ class EngineImpl implements Engine {
   /** Changes settings. To sign in use signIn() (it decides whose data stays); a token set here is used as is. */
   async setSettings(patch: Partial<Settings>): Promise<void> {
     const prevToken = this.settingsVal.token;
+    const prevAccount = this.settingsVal.account;
     this.settingsVal = sanitizeSettings({ ...this.settingsVal, ...patch });
     try {
       await this.db?.setMeta(META.settings, this.settingsVal);
@@ -686,7 +687,14 @@ class EngineImpl implements Engine {
       console.warn('[engine] could not store settings', err);
     }
     if (this.settingsVal.token !== prevToken) this.onTokenChanged();
+    else if (wasApproved(prevAccount, this.settingsVal.account)) this.onApproved();
     this.emit();
+  }
+
+  /** §13 The admin approved this account: what was practised while pending goes up now. */
+  private onApproved(): void {
+    this.syncClient?.resetBackoff();
+    if (this.opts.autoSync) void this.autoSync();
   }
 
   private onTokenChanged(): void {
@@ -840,9 +848,11 @@ class EngineImpl implements Engine {
     // A fresh copy of the account (the admin may have turned Talk & Speaking on or off).
     const account = sanitizeAccount(r.data.account);
     if (account && token === this.settingsVal.token && JSON.stringify(account) !== JSON.stringify(this.settingsVal.account)) {
+      const approved = wasApproved(this.settingsVal.account, account);
       this.settingsVal = { ...this.settingsVal, account };
       await this.db?.setMeta(META.settings, this.settingsVal).catch(() => undefined);
       changed = true;
+      if (approved) this.onApproved();
     }
     if (changed) this.emit();
   }
@@ -871,6 +881,9 @@ class EngineImpl implements Engine {
   }
 
   private afterSync(r: SyncResult): void {
+    // §13 A sync went through while this device still thinks the account is pending: it was approved. Fetch the
+    // fresh account so the "Waiting for approval" banner goes away.
+    if (r.ok && this.settingsVal.account?.status === 'pending') void this.refreshStatus();
     if (r.ok && this.db) {
       void this.db.events
         .where('pending')
@@ -1008,9 +1021,16 @@ function cleanToken(t: unknown): string | null {
 /** A well-formed Account copy (only its own fields), or null. */
 function sanitizeAccount(a: unknown): Account | null {
   if (!a || typeof a !== 'object') return null;
-  const { id, username, admin, ai } = a as Record<string, unknown>;
+  const { id, username, admin, ai, status } = a as Record<string, unknown>;
   if (typeof id !== 'string' || !id || typeof username !== 'string' || !username) return null;
-  return { id, username, admin: admin === true, ai: ai === true };
+  const out: Account = { id, username, admin: admin === true, ai: ai === true };
+  if (status === 'pending' || status === 'active') out.status = status;
+  return out;
+}
+
+/** §13 The same account went from waiting for approval to active. */
+function wasApproved(prev: Account | null, next: Account | null): boolean {
+  return !!prev && !!next && prev.id === next.id && prev.status === 'pending' && next.status !== 'pending';
 }
 
 /** Waits for `p` at most `ms` (the work itself keeps going). */

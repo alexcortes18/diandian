@@ -10,6 +10,7 @@ import { useEngine, useEngineQuery, useEngineVersion, useSettings } from '../ui/
 import { levelShort } from '../ui/format';
 import { Icon } from '../ui/icons';
 import { cardsHash, navigate } from '../ui/router';
+import { MyWordsBox } from './words';
 import './home.css';
 
 /* ───────────── data helpers ───────────── */
@@ -338,6 +339,7 @@ export function DecksScreen() {
           </section>
         </div>
         <div className="hm-col">
+          <MyWordsBox />
           <ListBox d={d} />
           {d.topics.length > 0 && (
             <section className="box topics" aria-labelledby="tp-t">

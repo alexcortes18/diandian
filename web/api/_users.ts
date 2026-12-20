@@ -1,4 +1,4 @@
-// Accounts (CONTRACTS §12): usernames, passwords, sessions, the signed-in user, deleting users.
+// Accounts (CONTRACTS §12, §13): usernames, passwords, sessions, the signed-in user, deleting users, the sign-up mode.
 //
 // Passwords: scrypt (N 16384, r 8, p 1, 32 bytes) with a 16-byte random salt, compared in constant
 // time. A login for an unknown username still runs scrypt against a dummy salt/hash, so timing
@@ -7,15 +7,15 @@
 // its SHA-256 (`sess:<hash>`, TTL 180 days, renewed on every use).
 // Never log or return salts, hashes or tokens (except the new token in signup/login).
 import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
-import type { Account } from '../src/engine/types.js';
+import type { Account, AccountStatus, SignupMode } from '../src/engine/types.js';
 import { HttpError } from './_guard.js';
 import { KEYS, type Store } from './_store.js';
 
 export const USERNAME_RE = /^[a-z0-9_.-]{3,24}$/;
 export const PASSWORD_MIN = 8;
 export const PASSWORD_MAX = 128;
-/** Open sign-up stops at this many accounts (a successful legacy admin claim is exempt). */
-export const MAX_ACCOUNTS = 100;
+/** Sign-up stops at this many accounts, pending ones included (a successful legacy admin claim is exempt). */
+export const MAX_ACCOUNTS = 25;
 export const SESSION_TTL_SEC = 180 * 86_400;
 /** `lastSeen` is written at most this often per user. */
 export const LAST_SEEN_EVERY_MS = 3_600_000;
@@ -41,6 +41,10 @@ export const MESSAGES = {
   loginFirst: 'Log in first.',
   ended: 'Your session ended, log in again.',
   noStore: 'Accounts need the database, which is not set up yet.',
+  /** §13 sync for an account that waits for approval (403 `pending`). */
+  pending: 'Your account is waiting for approval. Your practice stays on this device until then.',
+  /** §13 sign-up mode `closed` (403). */
+  signupsClosed: 'Sign-ups are closed right now',
 } as const;
 
 /** What the server stores per user (`user:<username>`). */
@@ -53,6 +57,8 @@ export interface UserRecord {
   admin: boolean;
   ai: boolean;
   lastSeen: number | null;
+  /** §13 Missing in records made before §13 → 'active'. */
+  status: AccountStatus;
 }
 
 /** The signed-in user of a request. */
@@ -113,8 +119,8 @@ export const newToken = () => randomBytes(32).toString('base64url');
 export const tokenHash = (token: string) => createHash('sha256').update(token, 'utf8').digest('hex');
 
 export function toAccount(r: UserRecord): Account {
-  // The admin always has Talk & Speaking.
-  return { id: r.id, username: r.username, admin: r.admin, ai: r.admin || r.ai };
+  // The admin always has Talk & Speaking; an account waiting for approval never has it.
+  return { id: r.id, username: r.username, admin: r.admin, ai: r.admin || (r.ai && r.status === 'active'), status: r.status };
 }
 
 export function parseRecord(raw: string | null): UserRecord | null {
@@ -131,6 +137,7 @@ export function parseRecord(raw: string | null): UserRecord | null {
       admin: r.admin === true,
       ai: r.ai === true,
       lastSeen: typeof r.lastSeen === 'number' ? r.lastSeen : null,
+      status: r.status === 'pending' && r.admin !== true ? 'pending' : 'active',
     };
   } catch {
     return null;
@@ -240,6 +247,25 @@ export async function requireUser(request: Request, store: Store | null, now: nu
   }
   found = await touchLastSeen(store, found, now);
   return { ...toAccount(found.record), sessionHash: hash, record: found.record };
+}
+
+/* ───────────── sign-up mode (§13) ───────────── */
+
+export const SIGNUP_MODES: readonly SignupMode[] = ['approval', 'open', 'closed'];
+export const isSignupMode = (v: unknown): v is SignupMode => typeof v === 'string' && (SIGNUP_MODES as readonly string[]).includes(v);
+
+/** The stored sign-up mode; missing or unknown → 'approval'. */
+export async function readSignupMode(store: Store): Promise<SignupMode> {
+  const v = await store.get(KEYS.signupMode);
+  return isSignupMode(v) ? v : 'approval';
+}
+
+/** Accounts waiting for approval (reads every record: fine for ≤ MAX_ACCOUNTS). */
+export async function countPending(store: Store): Promise<number> {
+  const names = await store.smembers(KEYS.users);
+  if (names.length === 0) return 0;
+  const raws = await store.mget(names.map(KEYS.user));
+  return raws.map(parseRecord).filter((r) => r?.status === 'pending').length;
 }
 
 /* ───────────── deleting ───────────── */

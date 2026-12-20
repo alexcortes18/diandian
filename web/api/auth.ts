@@ -1,13 +1,16 @@
-// POST /api/auth — accounts (CONTRACTS §12). Body: AuthRequest → AuthResponse.
-//   signup, login            no token; open sign-up with IP/day/count limits
+// POST /api/auth — accounts (CONTRACTS §12, §13). Body: AuthRequest → AuthResponse.
+//   signup, login            no token; sign-up follows the sign-up mode (approval → the account is 'pending',
+//                            open → 'active', closed → 403) with IP/day/count limits, and pushes "new sign-up" to the admin
 //   me, logout, password,    `Authorization: Bearer <token>`
 //   delete-me
 // Order: store (503; accounts live there) → body ≤ 4 KB (413; the action is in the body) →
-// session for token actions (401) → validation (400) → limits (429) → work.
+// session for token actions (401) → validation (400) → limits (429) → work. §13 sign-up: a `closed` mode answers 403
+// before validation and the limits (only the legacy admin claim gets through).
 // Wrong passwords: login → 401 "Wrong username or password" (same for an unknown username);
 // password / delete-me → 403 "Wrong password." (a 401 there would sign the device out).
 import type { AuthRequest, AuthResponse } from '../src/engine/types.js';
 import { BODY_LIMITS, clientIp, HttpError, handle, legacyCodeOk, ok, readJsonLimited, type LimitRule } from './_guard.js';
+import { notifySignup, type PushSend } from './_push.js';
 import { getStore, type Store } from './_store.js';
 import {
   deleteUser,
@@ -20,6 +23,7 @@ import {
   newId,
   normalizeUsername,
   passwordOk,
+  readSignupMode,
   requireUser,
   startSession,
   toAccount,
@@ -31,8 +35,8 @@ import {
   type UserRecord,
 } from './_users.js';
 
-export const SIGNUP_PER_IP_HOUR = 5;
-export const SIGNUP_PER_DAY = 30;
+export const SIGNUP_PER_IP_HOUR = 3;
+export const SIGNUP_PER_DAY = 10;
 export const LOGIN_PER_IP_15MIN = 20;
 export const FAILS_PER_USER_15MIN = 10;
 
@@ -74,6 +78,8 @@ export interface AuthDeps {
   store: Store | null;
   now: number;
   env?: NodeJS.ProcessEnv;
+  /** §13 Web push sender (tests pass a fake; default: the web-push package). */
+  push?: PushSend;
 }
 
 export async function handleAuth(request: Request, deps: AuthDeps): Promise<Response> {
@@ -85,7 +91,7 @@ export async function handleAuth(request: Request, deps: AuthDeps): Promise<Resp
 
   switch (req.action) {
     case 'signup':
-      return ok(await signup(request, store, req, now, deps.env ?? process.env));
+      return ok(await signup(request, store, req, now, deps.env ?? process.env, deps.push));
     case 'login':
       return ok(await login(request, store, req, now));
     case 'me': {
@@ -120,34 +126,57 @@ export async function handleAuth(request: Request, deps: AuthDeps): Promise<Resp
   }
 }
 
-async function signup(request: Request, store: Store, req: Record<string, unknown>, now: number, env: NodeJS.ProcessEnv): Promise<AuthResponse> {
+async function signup(
+  request: Request,
+  store: Store,
+  req: Record<string, unknown>,
+  now: number,
+  env: NodeJS.ProcessEnv,
+  push: PushSend | undefined,
+): Promise<AuthResponse> {
+  // A right legacy code only matters while nobody is admin yet; the store decides that atomically.
+  // It is the only way in while sign-ups are closed (§13).
+  const claim = legacyCodeOk(req.legacyCode, env);
+  const mode = await readSignupMode(store);
+  if (mode === 'closed' && !claim) throw new HttpError('forbidden', MESSAGES.signupsClosed);
   const username = normalizeUsername(req.username);
   if (!username) throw new HttpError('bad-request', MESSAGES.username);
   if (!passwordOk(req.password)) throw new HttpError('bad-request', MESSAGES.password);
   await admitOr429(store, signupRules(clientIp(request), now));
 
-  // A right legacy code only matters while nobody is admin yet; the store decides that atomically.
-  const claim = legacyCodeOk(req.legacyCode, env);
   const { salt, hash } = await hashPassword(req.password);
   const id = newId();
-  const record: UserRecord = { id, username, salt, hash, created: now, admin: false, ai: false, lastSeen: now };
-  const adminRecord: UserRecord = { ...record, admin: true, ai: true };
+  const record: UserRecord = {
+    id,
+    username,
+    salt,
+    hash,
+    created: now,
+    admin: false,
+    ai: false,
+    lastSeen: now,
+    status: mode === 'open' ? 'active' : 'pending',
+  };
+  const adminRecord: UserRecord = { ...record, admin: true, ai: true, status: 'active' };
   const res = await store.createAccount({
     username,
     id,
     record: JSON.stringify(record),
     adminRecord: JSON.stringify(adminRecord),
-    maxUsers: MAX_ACCOUNTS,
+    // Closed: only the claim (exempt from the cap) can succeed; a failed claim comes back 'full'.
+    maxUsers: mode === 'closed' ? 0 : MAX_ACCOUNTS,
     claim,
     legacyLog: LEGACY_LOG,
     log: userLog(id),
   });
   if (res.status === 'taken') throw new HttpError('conflict', 'That username is taken.');
-  if (res.status === 'full') throw new HttpError('limit', 'Sign-ups are closed for now');
+  if (res.status === 'full') throw mode === 'closed' ? new HttpError('forbidden', MESSAGES.signupsClosed) : new HttpError('limit', 'Sign-ups are closed for now');
 
   const token = await startSession(store, id, now);
   const out: AuthResponse = { token, account: toAccount(res.admin ? adminRecord : record) };
   if (res.admin) out.migrated = res.migrated;
+  // §13 Tell the admin (never slows the sign-up down by more than a moment, never fails it).
+  else await notifySignup(store, username, record.status === 'pending', { env, send: push });
   return out;
 }
 

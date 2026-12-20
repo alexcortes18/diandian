@@ -153,3 +153,44 @@ describe('Sign-in screen (§12)', () => {
     expect(localStorage.getItem('diandian.offline')).toBe('1');
   });
 });
+
+describe('§13 sign-up approval', () => {
+  const PAT = { id: 'u9', username: 'pat', admin: false, ai: false, status: 'pending' as const };
+
+  it('a pending sign-up says the account was created and waits for approval, then lets them in', async () => {
+    const api = stubApi(() => [200, { token: 'tok-pat', account: PAT }]);
+    const engine = await show();
+    const signIn = vi.spyOn(engine, 'signIn');
+    await mode('Create account');
+    type('Username', 'pat'); type('Password', 'password1');
+    await submit(); await flush();
+    expect(screen.getByRole('heading', { name: 'Account created' })).toBeTruthy();
+    expect(screen.getByText(/is waiting for approval/).textContent)
+      .toBe('pat is waiting for approval. You can start now: your practice is saved on this device and uploads once you’re approved.');
+    expect(signIn).not.toHaveBeenCalled();
+    expect(engine.settings().onboarded).toBe(false);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Start practising' })); });
+    await flush();
+    expect(signIn).toHaveBeenCalledWith({ token: 'tok-pat', account: PAT });
+    expect(engine.settings()).toMatchObject({ token: 'tok-pat', account: PAT, onboarded: true });
+    expect(api.of('/api/auth')).toHaveLength(1);
+  });
+
+  it('a pending account logging in goes straight in (Home shows the note)', async () => {
+    stubApi(() => [200, { token: 'tok-pat', account: PAT }]);
+    const engine = await show();
+    type('Username', 'pat'); type('Password', 'password1');
+    await submit(); await flush();
+    expect(screen.queryByText('Account created')).toBeNull();
+    expect(engine.settings()).toMatchObject({ token: 'tok-pat', onboarded: true });
+  });
+
+  it('sign-ups closed: the server’s words', async () => {
+    stubApi(() => err(403, 'forbidden', 'Sign-ups are closed right now'));
+    await show();
+    await mode('Create account');
+    type('Username', 'pat'); type('Password', 'password1');
+    await submit();
+    expect(screen.getByText('Sign-ups are closed right now')).toBeTruthy();
+  });
+});

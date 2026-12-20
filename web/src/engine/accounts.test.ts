@@ -3,6 +3,7 @@ import 'fake-indexeddb/auto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createEngine, DEFAULT_SETTINGS, STATUS_TTL_MS, type EngineImplementation } from './index';
 import { clock, FakeServer, local, router, TEST_ACCOUNT, TOKEN, uniqueDb } from './testutil';
+import { PENDING_RETRY_MS } from './sync';
 import type { Account, Card, Outcome } from './types';
 
 const DAY = 86_400_000;
@@ -489,5 +490,76 @@ describe('settings sanitize (§12)', () => {
     expect(e.settings().account).toBeNull();
     await e.setSettings({ account: 'alex' as unknown as Account });
     expect(e.settings().account).toBeNull();
+  });
+});
+
+/* ───────────── §13 waiting for approval ───────────── */
+
+describe('§13 a pending account', () => {
+  const PAT: Account = { id: 'u-pat', username: 'pat', admin: false, ai: false, status: 'pending' };
+
+  it('practises on the device; sync keeps every event pending (no wipe, no sign-out); after approval the next sync uploads all', async () => {
+    const c = clock(local(2026, 12, 18, 9));
+    const server = serverFor(PAT, 'tok-pat', c);
+    const e = await device(network([server]), c);
+    await e.signIn({ token: 'tok-pat', account: PAT });
+    expect(e.settings().account).toEqual(PAT);
+    await learn(e, 3, c);
+    const n = await eventCount(e);
+    expect(n).toBeGreaterThan(0);
+
+    const r = await e.sync();
+    expect(r).toMatchObject({ ok: false, error: 'pending', pushed: 0 });
+    expect(e.lastSync()).toMatchObject({ error: 'pending' });
+    expect(e.settings().token).toBe('tok-pat'); // still signed in
+    expect(await eventCount(e)).toBe(n); // nothing wiped
+    expect(await e.internals.db!.events.where('pending').equals(1).count()).toBe(n);
+    expect(server.log).toHaveLength(0);
+
+    // automatic syncs wait for the normal cadence, not a growing failure backoff
+    const sc = e.internals.sync!;
+    expect(sc.retryAt).toBe(c.now() + PENDING_RETRY_MS);
+    expect(await sc.auto()).toBeNull();
+    c.advance(PENDING_RETRY_MS + 1);
+    expect(await sc.auto()).toMatchObject({ error: 'pending' });
+    expect(sc.retryAt).toBe(c.now() + PENDING_RETRY_MS);
+
+    // the admin approves; the status refresh brings the fresh account and the next sync uploads everything
+    server.account = { ...PAT, status: 'active' };
+    c.advance(STATUS_TTL_MS + 1);
+    await e.today();
+    await vi.waitFor(() => expect(e.settings().account?.status).toBe('active'), { timeout: 3000, interval: 5 });
+    expect(sc.retryAt).toBe(0); // approval lifts the wait
+    const up = await e.sync();
+    expect(up).toMatchObject({ ok: true, pushed: n });
+    expect(server.log).toHaveLength(n);
+    expect(await e.internals.db!.events.where('pending').equals(1).count()).toBe(0);
+  });
+
+  it('a sync that goes through while the device still thinks it is pending refreshes the account', async () => {
+    const c = clock(local(2026, 12, 18, 9));
+    const server = serverFor({ ...PAT, status: 'active' }, 'tok-pat', c);
+    const e = await device(network([server]), c);
+    await e.signIn({ token: 'tok-pat', account: PAT });
+    await vi.waitFor(() => expect(e.settings().account?.status).toBe('active'), { timeout: 3000, interval: 5 });
+  });
+
+  it('another 403 is a plain server failure (backoff), not pending', async () => {
+    const c = clock(local(2026, 12, 18, 9));
+    const server = serverFor(BEA, 'tok-bea', c);
+    const e = await device(network([server]), c);
+    await e.signIn({ token: 'tok-bea', account: BEA });
+    server.failNext = { status: 403, count: 1 };
+    expect(await e.sync()).toMatchObject({ ok: false, error: 'server' });
+    expect(e.settings().token).toBe('tok-bea');
+  });
+
+  it('settings keep the account status (and drop anything else)', async () => {
+    const c = clock(local(2026, 12, 18, 9));
+    const e = await device(network([]), c);
+    await e.setSettings({ account: { ...PAT, extra: 1 } as unknown as Account });
+    expect(e.settings().account).toEqual(PAT);
+    await e.setSettings({ account: { ...PAT, status: 'banned' } as unknown as Account });
+    expect(e.settings().account).toEqual({ id: 'u-pat', username: 'pat', admin: false, ai: false });
   });
 });

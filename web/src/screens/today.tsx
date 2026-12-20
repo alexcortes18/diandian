@@ -15,6 +15,7 @@ import { useMedia } from '../ui/media';
 import { navigate, stepHash } from '../ui/router';
 import { BoxHead, CardsHero, CountsHead, currentLevel, LevelRow, RedRow, TodayRow, useDecks } from './decks';
 import { SKILL_ORDER } from './level';
+import { PendingBanner } from './pending';
 import './home.css';
 
 /** "Find my level" only while no test exists (→ the Level page); "Resume level test" while one is paused. */
@@ -80,6 +81,8 @@ export function TodayScreen() {
           </a>
         </div>
       </header>
+
+      <PendingBanner />
 
       <div className="hm-grid">
         <div className="hm-col">

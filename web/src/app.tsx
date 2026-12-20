@@ -23,6 +23,7 @@ import { SummaryScreen } from './screens/summary';
 import { TalkScreen } from './screens/talk';
 import { TodayScreen } from './screens/today';
 import { WordScreen } from './screens/word';
+import { WordsScreen } from './screens/words';
 
 export function App({ engine }: { engine: Engine }) {
   const [state, setState] = useState<'loading' | 'ready' | Error>('loading');
@@ -60,14 +61,15 @@ function tabOf(r: Route): TabKey | 'settings' | null {
     case 'admin': return 'settings';
     case 'talk': return 'talk';
     case 'cards': return 'decks'; // a Cards session belongs to the Cards tab (Mac sidebar)
+    case 'words': return 'decks'; // My words is part of the Cards tab
     default: return null;
   }
 }
 
 /** Screens that show the phone tab bar. Sessions, word detail, chat and summary are full screen. */
 function hasTabbar(r: Route): boolean {
-  return r.name === 'today' || r.name === 'decks' || r.name === 'practice' || r.name === 'progress' || r.name === 'level'
-    || (r.name === 'talk' && !r.scenario);
+  return r.name === 'today' || r.name === 'decks' || r.name === 'words' || r.name === 'practice' || r.name === 'progress'
+    || r.name === 'level' || (r.name === 'talk' && !r.scenario);
 }
 
 export function Shell() {
@@ -117,6 +119,7 @@ function Screen({ route }: { route: Route }) {
   switch (route.name) {
     case 'today': return <TodayScreen />;
     case 'decks': return <DecksScreen />;
+    case 'words': return <WordsScreen filter={route.filter} sort={route.sort} />;
     case 'practice': return <PracticeScreen />;
     case 'talk': return <TalkScreen key={route.scenario ?? 'list'} scenario={route.scenario} />;
     case 'progress': return <ProgressScreen />;

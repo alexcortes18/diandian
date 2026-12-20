@@ -44,10 +44,29 @@ describe('session', () => {
 it('returns the fresh account', async () => {
   const { user } = await signedIn();
   const body = (await (await GET(req('/api/status', { token: user.token }))).json()) as StatusResponse;
-  expect(body.account).toEqual({ id: user.id, username: user.username, admin: false, ai: false });
+  expect(body.account).toEqual({ id: user.id, username: user.username, admin: false, ai: false, status: 'active' });
+  expect(body.admin).toBeUndefined(); // §13 only for the admin
   const admin = await signedIn({ admin: true });
   const a = (await (await GET(req('/api/status', { token: admin.user.token }))).json()) as StatusResponse;
   expect(a.account).toMatchObject({ admin: true, ai: true });
+});
+
+it('§13 a pending account: status pending and no Talk & Speaking, even with ai set; the admin gets its own block', async () => {
+  const { store } = await signedIn({ admin: true });
+  const pat = await makeUser(store, { status: 'pending', ai: true });
+  const body = (await (await GET(req('/api/status', { token: pat.token }))).json()) as StatusResponse;
+  expect(body.account).toEqual({ id: pat.id, username: pat.username, admin: false, ai: false, status: 'pending' });
+  expect(body.admin).toBeUndefined();
+});
+
+it('§13 the admin block survives a failing store read (left out, status still answers)', async () => {
+  const { store, user } = await signedIn({ admin: true });
+  const good = (await (await GET(req('/api/status', { token: user.token }))).json()) as StatusResponse;
+  expect(good.admin).toEqual({ pendingCount: 0, signupMode: 'approval', push: { publicKey: null, devices: 0 } });
+  vi.spyOn(store, 'smembers').mockRejectedValue(new Error('redis down'));
+  const res = await GET(req('/api/status', { token: user.token }));
+  expect(res.status).toBe(200);
+  expect(((await res.json()) as StatusResponse).admin).toBeUndefined();
 });
 
 it('reports only sync configured without keys', async () => {

@@ -1,10 +1,11 @@
-// 15 Settings: account (§12: signed in as, change password, sign out, delete; admin → Users), appearance (theme),
+// 15 Settings: account (§12: signed in as, change password, sign out, delete; admin → Users; §13 waiting for approval),
+// §13 admin: sign-ups (who may join) and notifications about new sign-ups, appearance (theme),
 // study goal (daily cards), reading support, audio, writing, AI guardrails, level test, sync, install, version.
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import pkg from '../../package.json';
-import type { ReadingMode, Theme } from '../engine/types';
+import type { AdminStatus, ReadingMode, SignupMode, Theme } from '../engine/types';
 import { THEMES } from '../engine/types';
-import { authCall, leaveOffline, passwordProblem, signOut } from '../ui/auth';
+import { adminCall, authCall, endSession, leaveOffline, passwordProblem, signOut } from '../ui/auth';
 import { FormDialog, PasswordInput, Field } from '../ui/fields';
 import { ProgressBar, Segmented, Switch, TopBar, useToast } from '../ui/components';
 import { useEngine, useEngineVersion, useSettings } from '../ui/engine-context';
@@ -15,8 +16,10 @@ import { bandText, SKILL_NAME } from '../engine/cefr';
 import { SKILL_ORDER } from './level';
 import { useMedia, MAC } from '../ui/media';
 import { navigate } from '../ui/router';
-import { useApiStatus, type ApiStatus } from '../ui/status';
+import { pushDriver, type PushPermission, type PushSupport } from '../ui/push';
+import { clearStatusCache, useApiStatus, type ApiStatus } from '../ui/status';
 import { THEME_LABEL } from '../ui/theme';
+import { PendingBanner } from './pending';
 import './account.css';
 
 /** Daily goal choices (§12), in cards answered per day. */
@@ -63,7 +66,8 @@ export function SettingsScreen() {
     setSyncing(true);
     const r = await engine.sync();
     setSyncing(false);
-    show(r.ok ? `Synced · ${r.pushed} sent, ${r.pulled} received` : r.error === 'offline' ? "You're offline" : r.error === 'unauthorized' ? 'Log in first' : r.error === 'not-configured' ? 'Sync is not set up on the server yet' : 'Sync failed, will retry');
+    show(r.ok ? `Synced · ${r.pushed} sent, ${r.pulled} received` : r.error === 'offline' ? "You're offline" : r.error === 'unauthorized' ? 'Log in first'
+      : r.error === 'pending' ? 'Waiting for approval · your answers stay on this device' : r.error === 'not-configured' ? 'Sync is not set up on the server yet' : 'Sync failed, will retry');
   };
 
   const data = status?.ok ? status.data : null;
@@ -80,6 +84,12 @@ export function SettingsScreen() {
       <Group label="Account">
         <AccountRows api={api} toast={show} />
       </Group>
+
+      {s.token && s.account?.admin && (
+        <Group label="Sign-ups">
+          <SignupRows admin={data?.admin ?? null} loading={api.loading} toast={show} />
+        </Group>
+      )}
 
       <Group label="Appearance">
         <ThemePicker value={s.theme} onChange={(theme) => set({ theme })} />
@@ -150,7 +160,7 @@ export function SettingsScreen() {
       <Group label="Sync">
         <div className="r">
           <span>{last?.at ? `Last synced ${timeAgo(last.at)}` : 'Not synced yet'}
-            {last && !last.ok && <span className="sub-note">{last.error === 'offline' ? 'Offline' : last.error === 'unauthorized' ? 'Needs you to log in' : last.error === 'not-configured' ? 'Not set up on the server yet' : 'Last try failed'}</span>}
+            {last && !last.ok && <span className="sub-note">{last.error === 'offline' ? 'Offline' : last.error === 'unauthorized' ? 'Needs you to log in' : last.error === 'pending' ? 'Uploads once you’re approved' : last.error === 'not-configured' ? 'Not set up on the server yet' : 'Last try failed'}</span>}
           </span>
           <button type="button" className="text-btn accent press" onClick={() => void syncNow()} disabled={syncing} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <Icon name="sync" size={16} />{syncing ? 'Syncing…' : 'Sync now'}
@@ -238,8 +248,11 @@ function AccountRows({ api, toast }: { api: ApiStatus; toast: (msg: string) => v
   }
 
   const fresh = status?.ok ? status.data.account : acc;
+  const pending = fresh.status === 'pending';
+  const pendingCount = status?.ok ? status.data.admin?.pendingCount ?? 0 : 0;
   const line = api.loading ? 'Checking…'
     : !status ? 'Saved on this device'
+    : status.ok && pending ? null // the note below says it
     : status.ok ? (
       <>Sync {status.data.configured.sync ? '✓' : '–'}
         {' · '}{fresh.ai
@@ -255,14 +268,16 @@ function AccountRows({ api, toast }: { api: ApiStatus; toast: (msg: string) => v
         <span className="acct-av" aria-hidden="true">{[...acc.username][0]?.toUpperCase()}</span>
         <span className="acct-t">
           <span className="acct-who"><span>Signed in as <b>{acc.username}</b></span>{acc.admin && <span className="chip-mini admin">Admin</span>}</span>
-          <span className="sub-note">{line}</span>
+          {line && <span className="sub-note">{line}</span>}
         </span>
       </div>
+      <PendingBanner inline account={fresh} />
       {acc.admin && (
-        <button type="button" className="r press acct-row" onClick={() => navigate('#/admin')}>
+        <button type="button" className="r press acct-row" onClick={() => navigate('#/admin')}
+          aria-label={pendingCount ? `Users, ${pendingCount} waiting for approval` : 'Users'}>
           <span className="acct-ic"><Icon name="users" size={19} /></span>
-          <span className="acct-l">Users<span className="sub-note">Accounts and Talk &amp; Speaking</span></span>
-          <span className="v"><Icon name="chevron" size={16} /></span>
+          <span className="acct-l">Users<span className="sub-note">{pendingCount ? `${pendingCount} waiting for approval` : 'Accounts and Talk & Speaking'}</span></span>
+          <span className="v">{pendingCount > 0 && <span className="count-badge num" aria-hidden="true">{pendingCount}</span>}<Icon name="chevron" size={16} /></span>
         </button>
       )}
       <button type="button" className="r press acct-row" onClick={() => setDialog('password')}>
@@ -363,5 +378,151 @@ function DeleteMeDialog({ username, onClose }: { username: string; onClose: () =
           onChange={(e) => { setPw(e.target.value); setErr(null); }} />
       </Field>
     </FormDialog>
+  );
+}
+
+/* ───────────── Sign-ups (§13, admin only) ───────────── */
+
+const MODE_NOTE: Record<SignupMode, string> = {
+  open: 'Anyone can sign up and sync right away.',
+  approval: 'New people can practise; their sync waits until you approve them in Users.',
+  closed: 'Nobody can sign up. Existing accounts keep working.',
+};
+
+/** Who may sign up (Open / Needs approval / Closed) and notifications about new sign-ups on this device. */
+function SignupRows({ admin, loading, toast }: { admin: AdminStatus | null; loading: boolean; toast: (msg: string) => void }) {
+  const engine = useEngine();
+  const [mode, setMode] = useState<SignupMode | null>(null);
+  const [saving, setSaving] = useState(false);
+  const shown = mode ?? admin?.signupMode ?? 'approval';
+  const change = async (next: SignupMode) => {
+    if (next === shown || saving) return;
+    const before = shown;
+    setMode(next); setSaving(true);
+    const r = await adminCall({ action: 'set-signup-mode', mode: next }, engine.settings().token);
+    setSaving(false);
+    if (r.ok) { clearStatusCache(); toast(next === 'open' ? 'Sign-ups are open' : next === 'closed' ? 'Sign-ups are closed' : 'New accounts need your approval'); return; }
+    setMode(before);
+    if (r.error === 'unauthorized') { void endSession(engine); return; }
+    toast(r.error === 'unreachable' ? 'Can’t reach the server. Try again when you’re online.' : r.message || 'Couldn’t change it. Try again.');
+  };
+  return (
+    <>
+      <div className="r su-row">
+        <span>New accounts<span className="sub-note">{!admin && !loading ? 'Shown once the server answers' : MODE_NOTE[shown]}</span></span>
+        <Segmented<SignupMode> label="Who can sign up" value={shown} onChange={(v) => void change(v)}
+          options={[{ value: 'open', label: 'Open' }, { value: 'approval', label: 'Needs approval' }, { value: 'closed', label: 'Closed' }]} />
+      </div>
+      <PushRows admin={admin} toast={toast} />
+    </>
+  );
+}
+
+type PushState = 'checking' | 'off' | 'on';
+
+const SUPPORT_NOTE: Record<Exclude<PushSupport, 'ok'>, string> = {
+  'ios-home-screen': 'On iPhone this works in the Home Screen app (iOS 16.4 or later): Share → Add to Home Screen, then open 點點 from there.',
+  'ios-update': 'Needs iOS 16.4 or later.',
+  unsupported: 'This browser can’t show notifications.',
+};
+
+/** "Notify me about new sign-ups": permission (from the tap) → subscribe with the VAPID key → tell the server. */
+function PushRows({ admin, toast }: { admin: AdminStatus | null; toast: (msg: string) => void }) {
+  const engine = useEngine();
+  const [support] = useState<PushSupport>(() => pushDriver.support());
+  const [perm, setPerm] = useState<PushPermission>(() => pushDriver.permission());
+  const [state, setState] = useState<PushState>(support === 'ok' ? 'checking' : 'off');
+  const [busy, setBusy] = useState(false);
+  const [devices, setDevices] = useState<number | null>(null);
+  const live = useRef(true);
+  useEffect(() => {
+    live.current = true;
+    if (support === 'ok') void pushDriver.current().then((sub) => { if (live.current) setState(sub ? 'on' : 'off'); }, () => { if (live.current) setState('off'); });
+    return () => { live.current = false; };
+  }, [support]);
+
+  const publicKey = admin?.push.publicKey ?? null;
+  const count = devices ?? admin?.push.devices ?? 0;
+  const token = () => engine.settings().token;
+  const failed = (r: { error: string; message: string }, what: string) => {
+    if (r.error === 'unauthorized') { void endSession(engine); return; }
+    toast(r.error === 'unreachable' ? 'Can’t reach the server. Try again when you’re online.' : r.message || what);
+  };
+
+  const turnOn = async () => {
+    // The permission prompt must start in the tap itself (iPhone): ask before anything else is awaited.
+    const asked = pushDriver.requestPermission();
+    setBusy(true);
+    try {
+      const p = await asked;
+      setPerm(p);
+      if (p !== 'granted') { toast('Notifications are blocked for 點點'); return; }
+      const sub = await pushDriver.subscribe(publicKey!);
+      const r = await adminCall({ action: 'push-subscribe', subscription: sub }, token());
+      if (!r.ok) { await pushDriver.unsubscribe().catch(() => null); failed(r, 'Couldn’t turn on notifications.'); return; }
+      if (live.current) { setState('on'); setDevices(r.data.devices ?? null); }
+      clearStatusCache();
+      toast('Notifications on for this device');
+    } catch {
+      toast('Couldn’t turn on notifications on this device.');
+    } finally {
+      if (live.current) setBusy(false);
+    }
+  };
+
+  const turnOff = async () => {
+    setBusy(true);
+    try {
+      const endpoint = await pushDriver.unsubscribe();
+      if (live.current) setState('off');
+      if (endpoint) {
+        const r = await adminCall({ action: 'push-unsubscribe', endpoint }, token());
+        if (r.ok && live.current) setDevices(r.data.devices ?? null);
+      }
+      clearStatusCache();
+      toast('Notifications off for this device');
+    } catch {
+      toast('Couldn’t turn off notifications.');
+    } finally {
+      if (live.current) setBusy(false);
+    }
+  };
+
+  const test = async () => {
+    setBusy(true);
+    const r = await adminCall({ action: 'push-test' }, token());
+    if (live.current) setBusy(false);
+    if (!r.ok) { failed(r, 'Couldn’t send it.'); return; }
+    if (live.current && r.data.devices !== undefined) setDevices(r.data.devices);
+    toast(r.data.sent ? 'Sent · it should arrive in a moment' : 'No device got it. Turn notifications off and on again.');
+  };
+
+  const blocked = support === 'ok' && perm === 'denied' && state !== 'on';
+  const note = support !== 'ok' ? SUPPORT_NOTE[support]
+    : !admin ? 'Shown once the server answers'
+    : !publicKey ? 'Needs the VAPID keys on the server (see the README).'
+    : blocked ? 'Notifications are blocked for 點點. Allow them in your device’s settings, then come back.'
+    : state === 'on' ? `On for this device${count > 1 ? ` · ${count} devices in all` : ''}`
+    : 'A notification on this device when someone signs up.';
+  const canToggle = support === 'ok' && !!publicKey && !blocked && state !== 'checking';
+
+  return (
+    <>
+      <div className="r push-row">
+        <span className="acct-ic"><Icon name="bell" size={19} /></span>
+        {/* a non-breaking hyphen: "sign-ups" never splits across lines */}
+        <span className="acct-l">Notify me about new sign{'\u2011'}ups<span className="sub-note">{note}</span></span>
+        {support === 'ok' && (
+          <Switch label="Notify me about new sign-ups" checked={state === 'on'} disabled={!canToggle || busy}
+            onChange={(v) => void (v ? turnOn() : turnOff())} />
+        )}
+      </div>
+      {state === 'on' && publicKey && (
+        <button type="button" className="r press acct-row" onClick={() => void test()} disabled={busy}>
+          <span className="acct-ic"><Icon name="send" size={19} /></span>
+          <span className="acct-l">Send a test notification</span>
+        </button>
+      )}
+    </>
   );
 }

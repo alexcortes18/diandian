@@ -363,6 +363,20 @@ export interface Account {
   admin: boolean;
   /** May use Talk and Speaking (paid keys). New accounts: false; the admin turns it on. Admin: always true. */
   ai: boolean;
+  /** §13 'pending' = waiting for the admin's approval (can log in and practise on this device; sync answers 403
+   *  `pending`). Missing = 'active' (accounts made before §13). */
+  status?: AccountStatus;
+}
+
+/** §13 */
+export type AccountStatus = 'active' | 'pending';
+/** §13 Who may sign up: `approval` (default) new accounts wait for the admin · `open` active at once · `closed` none. */
+export type SignupMode = 'approval' | 'open' | 'closed';
+/** §13 A browser push subscription (`PushSubscription.toJSON()`). */
+export interface PushSubscriptionData {
+  endpoint: string;
+  expirationTime?: number | null;
+  keys: { p256dh: string; auth: string };
 }
 
 /** POST /api/auth (§12). `signup`/`login` need no token; the rest need `Authorization: Bearer`. */
@@ -386,8 +400,16 @@ export type AdminRequest =
   | { action: 'list' }
   | { action: 'delete'; userId: string }
   | { action: 'set-ai'; userId: string; ai: boolean }
-  | { action: 'reset-password'; userId: string; password: string };
+  | { action: 'reset-password'; userId: string; password: string }
+  /** §13 pending → active. Reject = `delete`. */
+  | { action: 'approve'; userId: string }
+  | { action: 'set-signup-mode'; mode: SignupMode }
+  /** §13 Web push to the admin's devices (at most 5; the oldest is dropped). */
+  | { action: 'push-subscribe'; subscription: PushSubscriptionData }
+  | { action: 'push-unsubscribe'; endpoint: string }
+  | { action: 'push-test' };
 export interface AdminUser extends Account {
+  status: AccountStatus;
   created: number;
   /** Last authenticated request (ms), null if never. */
   lastSeen: number | null;
@@ -397,6 +419,12 @@ export interface AdminUser extends Account {
 export interface AdminResponse {
   users?: AdminUser[];
   ok?: boolean;
+  /** §13 set-signup-mode: the mode now stored. */
+  signupMode?: SignupMode;
+  /** §13 push-subscribe / push-unsubscribe / push-test: the admin's devices with notifications on. */
+  devices?: number;
+  /** §13 push-test: devices the push service accepted it for. */
+  sent?: number;
 }
 export interface SessionSummary {
   mode: SessionMode;
@@ -474,7 +502,8 @@ export interface SyncResult {
   pulled: number;
   /** ms epoch of the last successful sync. */
   at: number | null;
-  error?: 'offline' | 'unauthorized' | 'not-configured' | 'server';
+  /** `pending` (§13): the account waits for the admin's approval; events stay on this device until then. */
+  error?: 'offline' | 'unauthorized' | 'not-configured' | 'server' | 'pending';
 }
 
 export interface WordState {
@@ -572,7 +601,8 @@ export interface ApiError {
       | 'limit'            // 429 message limit per chat, or rate limit
       | 'upstream'         // 502 Azure failed after one retry
       | 'not-configured'   // 503 key not set yet
-      | 'forbidden'        // 403 §12 not admin, or Talk/Speaking not allowed for this account
+      | 'forbidden'        // 403 §12 not admin, or Talk/Speaking not allowed for this account; §13 sign-ups closed
+      | 'pending'          // 403 §13 sync: the account waits for the admin's approval
       | 'conflict';        // 409 §12 username taken
     message: string;
   };
@@ -584,8 +614,23 @@ export interface StatusResponse {
   version: string; // git sha or build time
   configured: { sync: boolean; speech: boolean; talk: boolean };
   budget: BudgetInfo | null;
-  /** §12 The account of the token (fresh copy: admin may have changed `ai`). */
+  /** §12 The account of the token (fresh copy: admin may have changed `ai`, §13 or approved it). */
   account: Account;
+  /** §13 Only for the admin. */
+  admin?: AdminStatus;
+}
+
+/** §13 What the admin's Settings need. */
+export interface AdminStatus {
+  /** Accounts waiting for approval. */
+  pendingCount: number;
+  signupMode: SignupMode;
+  push: {
+    /** VAPID public key (base64url) for `pushManager.subscribe`; null = push isn't set up on the server. */
+    publicKey: string | null;
+    /** The admin's devices with notifications on. */
+    devices: number;
+  };
 }
 
 export interface BudgetInfo {

@@ -6,6 +6,8 @@ export type Route =
   | { name: 'today' }
   /** §11 The Cards tab: the deck library (Anki home). */
   | { name: 'decks' }
+  /** My words: every started word as a small card, in a grid (Cards tab). `#/words?f=learning&s=strong`. */
+  | { name: 'words'; filter?: WordsFilter; sort?: WordsSort }
   | { name: 'practice' }
   | { name: 'talk'; scenario?: string }
   | { name: 'progress' }
@@ -22,6 +24,19 @@ export type Route =
   | { name: 'welcome' };
 
 const SKILLS: Skill[] = ['listening', 'reading', 'speaking', 'writing'];
+
+/** My words filters: Known (default) · Learning · Red (marked Don't know) · All started. */
+export type WordsFilter = 'known' | 'learning' | 'red' | 'started';
+export const WORDS_FILTERS: readonly WordsFilter[] = ['known', 'learning', 'red', 'started'];
+/** My words order: by level (list order, default) · strongest first · next review first. */
+export type WordsSort = 'level' | 'strong' | 'due';
+export const WORDS_SORTS: readonly WordsSort[] = ['level', 'strong', 'due'];
+
+/** `#/words`, `#/words?f=red`, `#/words?f=started&s=strong` (defaults left out). */
+export function wordsHash(filter: WordsFilter = 'known', sort: WordsSort = 'level'): string {
+  const q = [filter !== 'known' ? `f=${filter}` : '', sort !== 'level' ? `s=${sort}` : ''].filter(Boolean).join('&');
+  return q ? `#/words?${q}` : '#/words';
+}
 
 /** `#/placement?skills=writing,reading` → the skills to test (unknown names dropped). */
 function skillsParam(query: string): Skill[] | undefined {
@@ -67,6 +82,15 @@ export function parseRoute(hash: string): Route {
   switch (head) {
     case 'practice': return { name: 'practice' };
     case 'decks': return { name: 'decks' };
+    case 'words': {
+      const f = param(query, 'f') as WordsFilter | undefined;
+      const so = param(query, 's') as WordsSort | undefined;
+      return {
+        name: 'words',
+        ...(f && WORDS_FILTERS.includes(f) ? { filter: f } : {}),
+        ...(so && WORDS_SORTS.includes(so) ? { sort: so } : {}),
+      };
+    }
     case 'talk': return a ? { name: 'talk', scenario: a } : { name: 'talk' };
     case 'progress': return { name: 'progress' };
     case 'settings': return { name: 'settings' };
@@ -93,6 +117,7 @@ export function routeToHash(r: Route): string {
     case 'talk': return r.scenario ? `#/talk/${encodeURIComponent(r.scenario)}` : '#/talk';
     case 'session': return `#/session/${r.mode}`;
     case 'cards': return cardsHash(r.deck);
+    case 'words': return wordsHash(r.filter, r.sort);
     case 'word': return `#/word/${encodeURIComponent(r.id)}${r.say ? '/say' : ''}`;
     case 'placement': return placementHash(r.skills, r.restart);
     default: return `#/${r.name}`;

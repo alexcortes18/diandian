@@ -117,7 +117,7 @@ Every request carries `X-Access-Code`. Order of checks in every handler (`_guard
 | `POST /api/speech?mode=score&ref=…` / `?mode=stt` | WAV body | `SpeechScore` / `SpeechText` | Azure Speech short-audio REST, `zh-TW`, pronunciation assessment. ≤ 15 s per clip, ≤ 300 calls/day, ≤ 20 min/day and ≤ 4.5 h/month of audio (`SPEECH_DAY_SECONDS`, `SPEECH_MONTH_SECONDS`), inside the F0 free tier. |
 | `POST /api/talk` | `TalkRequest` | `TalkResponse` | Claude Haiku 5.5 on Azure Foundry. Guardrails below. |
 
-Environment variables (Vercel, encrypted): `ACCESS_CODE` (set), `AZURE_SPEECH_KEY`, `AZURE_SPEECH_REGION`, `AZURE_FOUNDRY_RESOURCE`, `AZURE_FOUNDRY_API_KEY`, `AZURE_FOUNDRY_MODEL` (deployment name), `AI_CAP_USD` (default 2, never above 5), `AI_ENABLED` (only `true/1/yes/on` or unset = on; **set to `false` on 2026-12-18: Talk stays off until Alex turns it on**), plus the Redis REST vars the Upstash integration adds (`KV_REST_API_URL`, `KV_REST_API_TOKEN`). Sync, Speech and Talk need Redis for the log, the daily limits and the cap; without it they answer 503. Missing key → that endpoint answers 503 `not-configured`, and `/api/status` reports it.
+Environment variables (Vercel, encrypted): `ACCESS_CODE` (set), `AZURE_SPEECH_KEY`, `AZURE_SPEECH_REGION`, `AZURE_FOUNDRY_RESOURCE`, `AZURE_FOUNDRY_API_KEY`, `AZURE_FOUNDRY_MODEL` (deployment name), `AI_CAP_USD` (default 2, never above 5), `AI_ENABLED` (only `true/1/yes/on` or unset = on; **set to `false` on 2026-12-18: Talk stays off until Alex turns it on**), plus the Redis REST vars the Upstash integration adds (`KV_REST_API_URL`, `KV_REST_API_TOKEN`), and (§13, optional) `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` for push notifications to the admin. Sync, Speech and Talk need Redis for the log, the daily limits and the cap; without it they answer 503. Missing key → that endpoint answers 503 `not-configured`, and `/api/status` reports it.
 
 **Talk guardrails (approved by Alex, all required):**
 - Monthly cap `AI_CAP_USD` = $2, counted on the server from real token usage (both calls). Refuse with 402 when spent + this message's worst case would pass the cap. `warn` at 80%.
@@ -279,6 +279,9 @@ Tokens every screen uses (no raw hex outside the theme blocks): `--bg` canvas ·
 
 **Cards session on a Mac**: the card is a real card object (white `--card` on the canvas with a 2-card stack peeking below it), larger hanzi, keyboard hints under the card, same width cap so it never stretches.
 
+### 11.1 My words (`#/words`, v0.8)
+Every started word as a small card in a grid: Cards tab box "My words" (a row of tiny cards, counts, See all) → `#/words?f=known|learning|red|started&s=level|strong|due` (screens/words.tsx, words.css). 4 tiles across on a phone, 6 on a mid-size window, 8 from 1100 px; level headings in Level order. Tile = the word + strength bars (3 green = pinyin faded, 2 = familiar, 1 = getting there; one amber = learning; red dot/outline = marked Don't know). Known = recog graduated; learning = any card in learning steps; words without a meaning left out (same rules as the deck counts). Tap → the tile flies into a big centred card (word, pinyin + play, meanings, memory line, one example, characters, level, n / total, Open word); swipe ←/→ or arrows move; ×, backdrop, Esc or swipe down shrinks it back into its tile. The grid holds still while a card is open. Reduced motion: fade.
+
 ## 12. Accounts (username + password), daily card goal (Alex's request 2026-12-19)
 
 Alex: "use user and pass, not the access code"; save users in our database and be able to delete them; anyone can sign up (his choice); accounts live in the Upstash Redis we already have (his choice, over Supabase). Also: the daily goal is a number of cards, not minutes (minutes still shown); mouse-wheel scrolling fixed (styles: body must not be a scroll container).
@@ -287,33 +290,74 @@ Alex: "use user and pass, not the access code"; save users in our database and b
 
 | Key | Value |
 |---|---|
-| `user:<username>` | JSON `{ id, username, salt, hash, created, admin, ai, lastSeen }`; hash = scrypt(password, 16-byte salt, N 16384, r 8, p 1, 32 bytes), base64url |
+| `user:<username>` | JSON `{ id, username, salt, hash, created, admin, ai, lastSeen, status }` (§13 `status`: missing = active); hash = scrypt(password, 16-byte salt, N 16384, r 8, p 1, 32 bytes), base64url |
 | `userid:<id>` | username (lookup by id) |
 | `users` | SET of usernames (admin list) |
 | `admin` | id of the admin account (set once, `SET NX`) |
 | `sess:<sha256(token)>` | JSON `{ uid, created }`, TTL 180 days, renewed on use (`GETEX … EX`) |
 | `usess:<id>` | SET of that user's session hashes (to end all sessions) |
 | `log:u:<id>`, `ids:u:<id>`, `epoch:u:<id>` | the user's sync log (same format as before; the old shared log was `log:events`) |
+| `signup-mode`, `push:<adminId>` | §13 |
 
 Ids: 12 random bytes base64url. Tokens: 32 random bytes base64url, stored only hashed. Usernames: lowercase, `^[a-z0-9_.-]{3,24}$` (input trimmed and lowercased). Passwords: 8–128 characters. Constant-time compares; a login for an unknown username still runs scrypt (no timing hint).
 
 **Endpoints** (Vercel Hobby allows 12 functions; we use 6):
 - `POST /api/auth` `AuthRequest` → `AuthResponse`:
-  - `signup`: 409 `conflict` if taken. With `legacyCode` equal to env `ACCESS_CODE` and no admin yet (`SET NX admin`): the account becomes admin (ai true) and the old shared log is renamed into it (`log:events` → `log:u:<id>`, same for `ids:` and `epoch:`, so cursors stay valid); `migrated` = its length. A wrong or late legacy code is ignored (normal account).
+  - `signup`: follows the sign-up mode (§13: new accounts are `pending` unless the mode is `open`; `closed` → 403). 409 `conflict` if taken. With `legacyCode` equal to env `ACCESS_CODE` and no admin yet (`SET NX admin`): the account becomes admin (ai true) and the old shared log is renamed into it (`log:events` → `log:u:<id>`, same for `ids:` and `epoch:`, so cursors stay valid); `migrated` = its length. A wrong or late legacy code is ignored (normal account).
   - `login`: 401 `unauthorized` "Wrong username or password" (same message for both).
   - `me`, `logout` (deletes this session), `password` (checks the old one; ends the user's other sessions), `delete-me` (checks the password; deletes everything like the admin delete; the admin can't delete itself: 403).
-- `POST /api/admin` `AdminRequest` → `AdminResponse`, admin only (403 otherwise): `list` (all users, newest first, with `events` = log length), `delete` (record, id map, set member, every session, the three log keys; never the admin itself), `set-ai`, `reset-password` (ends that user's sessions).
-- `/api/status`, `/api/sync`, `/api/speech`, `/api/talk` now take `Authorization: Bearer <token>` (401 without a valid session) and use that user. Sync reads and writes `u:<id>`. Speech and Talk also need `account.ai` (403 `forbidden` "Talk and Speaking are off for this account"); the AI budget and speech limits stay global. Status returns the fresh `account`. `lastSeen` is updated at most once an hour per user.
+- `POST /api/admin` `AdminRequest` → `AdminResponse`, admin only (403 otherwise): `list` (all users, newest first, with `events` = log length and §13 `status`), `delete` (record, id map, set member, every session, the three log keys; never the admin itself), `set-ai` (§13: 400 for a pending account), `reset-password` (ends that user's sessions); §13 adds `approve`, `set-signup-mode`, `push-subscribe`, `push-unsubscribe`, `push-test`.
+- `/api/status`, `/api/sync`, `/api/speech`, `/api/talk` now take `Authorization: Bearer <token>` (401 without a valid session) and use that user. Sync reads and writes `u:<id>`. Speech and Talk also need `account.ai` (403 `forbidden` "Talk and Speaking are off for this account"); the AI budget and speech limits stay global. Status returns the fresh `account` (§13 with `status`; for the admin also `admin`). §13 Sync answers 403 `pending` for an account waiting for approval. `lastSeen` is updated at most once an hour per user.
 
-**Limits** (open sign-up): sign-up 5 per IP per hour and 30 per day overall; at most 100 accounts (429 "Sign-ups are closed for now"); login 20 per IP per 15 min and 10 failed per username per 15 min (429); sync per user (the old global limits become per user, plus a generous global cap); a user's log is capped at 300,000 events (`rejected` reason "log full"). IP = first `x-forwarded-for` entry, else `x-real-ip`.
+**Limits** (lowered in §13): sign-up 3 per IP per hour and 10 per day overall; at most 25 accounts, pending ones included (429 "Sign-ups are closed for now"); login 20 per IP per 15 min and 10 failed per username per 15 min (429); sync per user (the old global limits become per user, plus a generous global cap); a user's log is capped at 300,000 events (`rejected` reason "log full"). IP = first `x-forwarded-for` entry, else `x-real-ip`.
 
 **Client**:
 - `Settings.token` + `Settings.account` replace the access code; `isSignedIn` = onboarded and (token or offline mode). The sync client and the status/speech/talk calls send the bearer token; a 401 signs the device out of the server (token cleared, local data kept) and the sign-in screen opens with "Your session ended, log in again".
 - Sign-in screen: "Log in" and "Create account" (username, password with show/hide, `autocomplete` username / current-password / new-password); "Continue offline" when the server can't be reached. A device that still has the old access code shows "Create your account: your progress comes with you" and sends it as `legacyCode` on signup.
 - `engine.signIn`: this device's data is kept when its owner is this account, or 'offline', or 'legacy' (old access-code data) and the account is admin; otherwise it is wiped first (it belongs to someone else, and the server has their copy). The owner is a meta value: the user id, 'offline', or 'legacy' (set once, on first start after this update, for a device that has an access code).
 - `engine.signOut`: sync (2 s max), then wipe events, cards, word marks and settings except theme; back to the sign-in screen.
-- Settings → Account: "Signed in as alex · Admin", Change password, Sign out (confirm: "Your progress stays in your account; this device's copy is removed"), Delete my account (not for the admin; asks for the password). Admin only: "Users" → `#/admin`.
-- `#/admin` (not in the nav): users newest first with created, last seen, events, Admin / Talk & Speaking chips; per user: "Allow Talk & Speaking" switch, Reset password, Delete (confirm by typing the username). The admin row has no delete.
+- Settings → Account: "Signed in as alex · Admin", Change password, Sign out (confirm: "Your progress stays in your account; this device's copy is removed"), Delete my account (not for the admin; asks for the password). Admin only: "Users" → `#/admin` (§13 with the pending count), and the §13 Sign-ups group.
+- `#/admin` (not in the nav): users newest first with created, last seen, events, Admin / Talk & Speaking chips; per user: "Allow Talk & Speaking" switch, Reset password, Delete (confirm by typing the username). The admin row has no delete. §13: people waiting for approval come first with Approve / Reject.
 - Accounts without `ai`: Talk and Speaking show "Ask the admin to turn on Talk & Speaking for your account" instead of the key message.
 
 **Daily goal in cards**: `Settings.dailyCards` (default 50; choices 20, 30, 50, 75, 100, 150) replaces "Daily time" in Settings (dailyMinutes stays for the plan, not shown). `fun().cardsToday` = answers today, `fun().minutesToday`. Home's goal ring and the session-end ring show cards (n of goal); minutes appear as text ("8 min today").
+
+## 13. Sign-up approval and notifications (Alex's request 2026-12-19)
+
+Alex: anyone could sign up and sync into his database at once; he wants new sign-ups to wait for his approval, and a push notification on his iPhone when someone signs up.
+
+**Account status.** `UserRecord.status` / `Account.status`: `'active' | 'pending'`. A record without the field is active (every account made before §13). The legacy admin claim is always active. A pending account never has Talk & Speaking (`toAccount` gives `ai: false`; `set-ai` answers 400 "Approve the account first.").
+
+**Sign-up mode**, Redis `dd:signup-mode` (plain `SET`; missing or unknown = `approval`):
+
+| Mode | Sign-up |
+|---|---|
+| `approval` (default) | the account is created `pending` |
+| `open` | the account is created `active` |
+| `closed` | 403 `forbidden` "Sign-ups are closed right now", checked before validation and the rate limits (nothing is counted). The legacy admin claim still works while nobody is admin (it passes `maxUsers 0`, so a late claim comes back `full` → the same 403). |
+
+Limits are lower: 3 sign-ups per IP per hour, 10 per day overall, at most 25 accounts (pending ones count).
+
+**A pending account** can sign up, log in and get a session. `/api/status` returns its account with `status: 'pending'`. `/api/sync` answers 403 with the error code **`pending`** right after the session check, before reading the body or writing anything (no rate-limit counter, no epoch, no log). Talk and Speaking stay refused (no `ai`).
+
+**Client.**
+- Sync client: a 403 `pending` is not a failure: the events stay pending on the device, nothing is wiped, the token stays, `SyncResult.error = 'pending'`, and automatic syncs wait `PENDING_RETRY_MS` (5 min, the normal cadence) instead of a growing backoff. Any other 403 is a plain server failure.
+- The engine keeps `account.status`. When a status refresh (or the UI's `setSettings`) turns the same account from pending to active, it resets the backoff and syncs: everything practised while pending goes up. A sync that succeeds while the device still thinks it is pending refreshes the status.
+- Sign-in: after a pending sign-up the screen says "Account created · <username> is waiting for approval. You can start now: your practice is saved on this device and uploads once you're approved." with **Start practising** (only then `engine.signIn`). A pending login goes straight in.
+- Home and Settings → Account show the note "**Waiting for approval** — your practice is saved on this device and uploads once you're approved." (`screens/pending.tsx`). Settings → Sync says "Uploads once you're approved".
+
+**Admin.**
+- `POST /api/admin`: `approve {userId}` (status → active with the usual compare-and-set; 400 for an unknown id), Reject = `delete`; `list` items carry `status`; `set-signup-mode {mode}` → `{ ok, signupMode }`.
+- `/api/status` for the admin adds `admin: { pendingCount, signupMode, push: { publicKey, devices } }` (`AdminStatus`; left out if the store read fails).
+- `#/admin`: "Waiting for approval" list first (newest first) with **Approve** and **Reject** (a confirm: "Their account is deleted. Anything they practised stays only on their own device."), then "Accounts". The summary adds "· n waiting".
+- Settings (admin only): the Users row shows the pending count as a badge ("2 waiting for approval"). A **Sign-ups** group: "New accounts" Open / Needs approval / Closed, and "Notify me about new sign-ups".
+
+**Web push** (`api/_push.ts`, the `web-push` package, loaded only when something is sent):
+- Env `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` (P-256, base64url; 65-byte public point, 32-byte private key), `VAPID_SUBJECT` (default `https://diandian-zh.vercel.app`). Missing or malformed keys = push is off: nothing is sent, status reports `publicKey: null`, Settings says "Needs the VAPID keys on the server". No keys live in the repo; tests use fakes and a mocked `web-push`.
+- No new endpoint files (Hobby function limit): `/api/admin` actions `push-subscribe {subscription}` (503 without keys; 400 unless an https endpoint on a named host ≤ 1 KB with a 65-byte p256dh and 16-byte auth) → `{ ok, devices }`; `push-unsubscribe {endpoint}` → `{ ok, devices }`; `push-test` → `{ ok, sent, devices }`.
+- Storage `dd:push:<adminId>`: JSON list of `{ endpoint, keys, added }`, at most 5 devices (the oldest is dropped), one entry per endpoint, changed with compare-and-set (`SET NX` for the first). A device the push service answers 404/410 for is dropped.
+- On every sign-up except the admin claim: title "點點 · New sign-up", body "<username> wants to join. Tap to review." (pending) or "<username> joined. Tap to see." (open), `url: '#/admin'`, TTL 1 day, `aes128gcm`. Raced against 2.5 s; errors swallowed; it never slows or fails the sign-up. Test message: "點點 · Test" / "Notifications work on this device." → `#/settings`.
+- Service worker: `web/public/push-sw.js`, loaded with workbox `importScripts` (vite.config.ts): `push` → `showNotification` with the app icon; `notificationclick` → focus an open window and post `{ type: 'diandian:open', url }` (the app switches to that route, `ui/push.ts`), else `openWindow`.
+- Settings: the switch asks for permission from the tap itself (before any await), subscribes with the VAPID public key and sends it to the server; when on: "Send a test notification"; turning it off unsubscribes this device. iPhone Safari without `PushManager` → the hint "On iPhone this works in the Home Screen app (iOS 16.4 or later): Share → Add to Home Screen, then open 點點 from there." (no switch); a Home Screen app on older iOS → "Needs iOS 16.4 or later."; blocked permission → how to allow it. All browser calls go through `pushDriver` (`ui/push.ts`) so tests and the dev mock can fake them.
+
+**Store:** `Store.set(key, value, { nx? })` (plain `SET` / `SET NX`, no Lua). MemoryStore matches it; `review/redis-diff.test.ts` covers it.

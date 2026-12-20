@@ -9,6 +9,8 @@ export const MAX_BATCH = 2000;
 export const BACKOFF_BASE_MS = 30_000;
 export const BACKOFF_MAX_MS = 30 * 60_000;
 export const NOT_CONFIGURED_WAIT_MS = 30 * 60_000;
+/** §13 The account waits for approval: automatic syncs try again on the normal cadence (not a failure backoff). */
+export const PENDING_RETRY_MS = 5 * 60_000;
 const MAX_ROUNDS = 200;
 /** A server clock this far from the device clock means one of them is wrong (CONTRACTS §2). */
 export const MAX_CLOCK_SKEW_MS = 24 * 3_600_000;
@@ -168,6 +170,21 @@ export class SyncClient {
       if (res.status === 413 && this.batch > 50) {
         this.batch = Math.max(50, Math.floor(this.batch / 2));
         continue;
+      }
+      if (res.status === 403) {
+        // §13 `pending`: the admin hasn't approved this account yet. Nothing was stored; the events stay pending
+        // here and go up with the first sync after approval. Not a failure: no backoff growth, no sign-out.
+        const code = await res
+          .json()
+          .then((j: { error?: { code?: unknown } } | null) => j?.error?.code)
+          .catch(() => undefined);
+        if (gone()) return stale();
+        if (code === 'pending') {
+          this.failures = 0;
+          this.nextAllowed = this.d.now() + PENDING_RETRY_MS;
+          return this.fail('pending', pushed, pulled, false);
+        }
+        return this.fail('server', pushed, pulled);
       }
       if (res.status === 503) {
         this.failures++;

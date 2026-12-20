@@ -91,6 +91,8 @@ export class FakeServer {
     if (path === '/api/sync') {
       const req = JSON.parse(String(init?.body)) as SyncRequest;
       this.calls.push({ path, body: req });
+      // §13 an account waiting for approval: nothing is stored
+      if (this.account.status === 'pending') return json({ error: { code: 'pending', message: 'Your account is waiting for approval.' } }, 403);
       if (this.failNext && this.failNext.count > 0) {
         this.failNext.count--;
         return json({ error: { code: 'upstream', message: 'fail' } }, this.failNext.status);

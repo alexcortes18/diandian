@@ -3,6 +3,8 @@
 // Server unreachable (offline, or the local preview without /api) → "Continue offline" (Settings offers Log in later).
 // A device with the old access code defaults to Create account and brings its progress along (legacyCode);
 // a device whose session ended defaults to Log in with the username filled in.
+// §13 A new account that waits for the admin's approval: "Account created · waiting for approval", then into the app
+// (practice works; it is kept on this device until the account is approved).
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   authCall, authErrorText, completeSignIn, continueOffline, normUsername, passwordProblem, usernameProblem,
@@ -13,6 +15,8 @@ import { useEngine } from '../ui/engine-context';
 import { Field, PasswordInput, TextInput } from '../ui/fields';
 import { Icon } from '../ui/icons';
 import { MAC, useMedia } from '../ui/media';
+import type { Account } from '../engine/types';
+import { PENDING_TEXT } from './pending';
 import './account.css';
 
 type Mode = 'login' | 'signup';
@@ -33,6 +37,8 @@ export function SignInScreen() {
   const [tried, setTried] = useState(false);
   const [phase, setPhase] = useState<Phase>('idle');
   const [error, setError] = useState<{ code: AuthErrorCode; text: string } | null>(null);
+  /** §13 Signed up, waiting for approval: shown before the app opens. */
+  const [created, setCreated] = useState<{ token: string; account: Account; usedLegacy: boolean } | null>(null);
   const userRef = useRef<HTMLInputElement>(null);
   const passRef = useRef<HTMLInputElement>(null);
   const live = useRef(true);
@@ -78,8 +84,19 @@ export function SignInScreen() {
       setError({ code: 'unreachable', text: 'Something went wrong on the server. Try again.' });
       return;
     }
+    if (signup && r.data.account.status === 'pending') {
+      setPhase('idle');
+      setCreated({ token: r.data.token, account: r.data.account, usedLegacy: useLegacy });
+      return;
+    }
     setPhase('restoring');
     await completeSignIn(engine, { token: r.data.token, account: r.data.account }, { usedLegacy: useLegacy }); // the shell then opens Home
+  };
+
+  const enter = async () => {
+    if (!created || busy) return;
+    setPhase('restoring');
+    await completeSignIn(engine, { token: created.token, account: created.account }, { usedLegacy: created.usedLegacy });
   };
 
   const note = ended && mode === 'login'
@@ -94,6 +111,14 @@ export function SignInScreen() {
         <div className="logo-word" aria-label="點點">點<i>點</i></div>
         <div className="name">Diǎndiǎn</div>
       </div>
+      {created ? (
+        <div className="auth-card auth-done fade-in" role="status">
+          <span className="ad-ic" aria-hidden="true"><Icon name="hourglass" size={26} /></span>
+          <h1>Account created</h1>
+          <p><b>{created.account.username}</b> is waiting for approval. You can start now: {PENDING_TEXT}</p>
+          <Button busy={phase === 'restoring'} onClick={() => void enter()}>{phase === 'restoring' ? 'Opening…' : 'Start practising'}</Button>
+        </div>
+      ) : (
       <div className="auth-card">
         <h1 className="sr-only">{signup ? 'Create account' : 'Log in'}</h1>
         <div className="auth-seg" role="group" aria-label="Log in or create an account">
@@ -137,9 +162,12 @@ export function SignInScreen() {
           )}
         </form>
       </div>
-      <p className="auth-foot">
-        {signup ? 'Your words, reviews and levels are saved to your account and sync to every device you log in on.' : 'New here? Choose Create account above.'}
-      </p>
+      )}
+      {!created && (
+        <p className="auth-foot">
+          {signup ? 'Your words, reviews and levels are saved to your account and sync to every device you log in on.' : 'New here? Choose Create account above.'}
+        </p>
+      )}
     </section>
   );
 }

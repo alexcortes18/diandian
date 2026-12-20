@@ -4,6 +4,7 @@ import { registerSW } from 'virtual:pwa-register';
 import './styles.css';
 import { App } from './app';
 import { createEngine } from './engine';
+import { listenForNotificationClicks } from './ui/push';
 
 const engine = createEngine();
 
@@ -25,6 +26,8 @@ if ('serviceWorker' in navigator) {
     window.location.reload();
   });
 }
+// §13 A tap on a sign-up notification while the app is open goes to that route (#/admin).
+listenForNotificationClicks();
 registerSW({
   immediate: true,
   onRegisteredSW(_url, registration) {

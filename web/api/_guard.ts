@@ -12,6 +12,7 @@ const STATUS: Record<ErrorCode, number> = {
   unauthorized: 401,
   'budget-reached': 402,
   forbidden: 403,
+  pending: 403,
   conflict: 409,
   'too-large': 413,
   limit: 429,

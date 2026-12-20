@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import type { AdminResponse, StatusResponse } from '../src/engine/types';
+import type { AdminResponse, StatusResponse, SyncResponse } from '../src/engine/types';
 import { ADMIN_PER_MIN, handleAdmin } from './admin';
 import { handleAuth } from './auth';
 import { handleSpeech } from './speech';
 import { handleStatus } from './status';
+import { handleSync } from './sync';
+import type { PushSend } from './_push';
 import { MemoryStore } from './_store';
-import { CODE, makeUser, recordOf, req } from './_testutil';
+import { CODE, FAKE_VAPID_ENV, fakePush, fakeSubscription, makeUser, recordOf, req } from './_testutil';
 import { startSession, userLog } from './_users';
 
 const NOW = Date.UTC(2026, 11, 19, 12);
@@ -59,10 +61,10 @@ describe('list', () => {
     const r = await admin(store, boss.token, { action: 'list' });
     expect(r.status).toBe(200);
     expect(r.body.users).toEqual([
-      { id: bob.id, username: 'bob', admin: false, ai: false, created: NOW - 1000, lastSeen: NOW - 1000, events: 0 },
-      { id: ann.id, username: 'ann', admin: false, ai: false, created: NOW - 2000, lastSeen: NOW - 2000, events: 2 },
+      { id: bob.id, username: 'bob', admin: false, ai: false, status: 'active', created: NOW - 1000, lastSeen: NOW - 1000, events: 0 },
+      { id: ann.id, username: 'ann', admin: false, ai: false, status: 'active', created: NOW - 2000, lastSeen: NOW - 2000, events: 2 },
       // lastSeen is written at most hourly: 3 s later it still shows the sign-up time
-      { id: boss.id, username: 'alex', admin: true, ai: true, created: NOW - 3000, lastSeen: NOW - 3000, events: 0 },
+      { id: boss.id, username: 'alex', admin: true, ai: true, status: 'active', created: NOW - 3000, lastSeen: NOW - 3000, events: 0 },
     ]);
     const rec = (await recordOf(store, 'bob'))!;
     expect(r.text).not.toContain(rec.hash);
@@ -139,4 +141,127 @@ it('a session made while the user was being deleted (login racing the delete) is
   expect((await statusOf(store, orphan)).status).toBe(401);
   expect(store.keys().filter((k) => k.includes(ann.id) || k.startsWith('sess:')).length).toBe(2); // only boss's and bob's sessions
   expect(store.keys().filter((k) => k.includes(ann.id))).toEqual([]);
+});
+
+/* ───────────── §13 approval, sign-up mode, push ───────────── */
+
+describe('§13 approve and reject', () => {
+  it('list shows the status; approve makes the account active and its next sync uploads', async () => {
+    const { store, boss } = await world();
+    const pat = await makeUser(store, { username: 'pat', status: 'pending', now: NOW - 500 });
+    const listed = (await admin(store, boss.token, { action: 'list' })).body.users!;
+    expect(listed.find((u) => u.username === 'pat')).toMatchObject({ status: 'pending', ai: false });
+    expect(listed.find((u) => u.username === 'ann')).toMatchObject({ status: 'active' });
+
+    const syncPat = async () => {
+      const ev = { id: 'p1', deviceId: 'phone', ts: NOW - 1000, cardId: 'w00012:recog', kind: 'review', grade: 3 };
+      const res = await handleSync(req('/api/sync', { json: { deviceId: 'phone', cursor: null, events: [ev] }, token: pat.token }), store, NOW).catch(toRes);
+      return { status: res.status, body: (await res.json()) as SyncResponse & { error?: { code: string } } };
+    };
+    expect((await syncPat()).body.error!.code).toBe('pending');
+    expect((await admin(store, boss.token, { action: 'approve', userId: pat.id })).body).toEqual({ ok: true });
+    expect((await recordOf(store, 'pat'))!.status).toBe('active');
+    expect((await statusOf(store, pat.token)).body.account.status).toBe('active');
+    const after = await syncPat();
+    expect(after.status).toBe(200);
+    expect(after.body.accepted).toBe(1);
+    expect(await store.logLengths([userLog(pat.id)])).toEqual([1]);
+    // approving again is fine; an unknown id is not
+    expect((await admin(store, boss.token, { action: 'approve', userId: pat.id })).status).toBe(200);
+    expect((await admin(store, boss.token, { action: 'approve', userId: 'AAAAAAAAAAAAAAAA' })).body.error!.message).toBe('No such user.');
+    expect((await admin(store, boss.token, { action: 'approve' })).status).toBe(400);
+  });
+
+  it('reject = delete: the pending account and its sessions are gone', async () => {
+    const { store, boss } = await world();
+    const pat = await makeUser(store, { username: 'pat', status: 'pending' });
+    expect((await admin(store, boss.token, { action: 'delete', userId: pat.id })).status).toBe(200);
+    expect(await recordOf(store, 'pat')).toBeNull();
+    expect((await statusOf(store, pat.token)).status).toBe(401);
+  });
+
+  it('Talk & Speaking can only be allowed after approval', async () => {
+    const { store, boss } = await world();
+    const pat = await makeUser(store, { username: 'pat', status: 'pending' });
+    const r = await admin(store, boss.token, { action: 'set-ai', userId: pat.id, ai: true });
+    expect(r.status).toBe(400);
+    expect(r.body.error!.message).toBe('Approve the account first.');
+    expect((await recordOf(store, 'pat'))!.ai).toBe(false);
+    await admin(store, boss.token, { action: 'approve', userId: pat.id });
+    expect((await admin(store, boss.token, { action: 'set-ai', userId: pat.id, ai: true })).status).toBe(200);
+    expect((await statusOf(store, pat.token)).body.account).toMatchObject({ ai: true, status: 'active' });
+  });
+});
+
+describe('§13 sign-up mode', () => {
+  it('set-signup-mode stores approval | open | closed; status reports it to the admin only', async () => {
+    const { store, boss, ann } = await world();
+    expect((await statusOf(store, boss.token)).body.admin!.signupMode).toBe('approval');
+    for (const mode of ['open', 'closed', 'approval'] as const) {
+      expect((await admin(store, boss.token, { action: 'set-signup-mode', mode })).body).toEqual({ ok: true, signupMode: mode });
+      expect(await store.get('signup-mode')).toBe(mode);
+      expect((await statusOf(store, boss.token)).body.admin!.signupMode).toBe(mode);
+    }
+    expect((await admin(store, boss.token, { action: 'set-signup-mode', mode: 'everyone' })).status).toBe(400);
+    expect((await admin(store, ann.token, { action: 'set-signup-mode', mode: 'open' })).status).toBe(403);
+    expect((await statusOf(store, ann.token)).body.admin).toBeUndefined();
+  });
+});
+
+describe('§13 push', () => {
+  const env = { ACCESS_CODE: CODE, ...FAKE_VAPID_ENV };
+  async function adminP(store: MemoryStore, token: string, body: unknown, o: { env?: NodeJS.ProcessEnv; push?: PushSend } = {}) {
+    const res = await handleAdmin(req('/api/admin', { json: body, token }), { store, now: NOW, env: o.env ?? env, push: o.push }).catch(toRes);
+    return { status: res.status, body: (await res.json()) as Body };
+  }
+
+  it('subscribe validates the subscription, keeps one entry per device and at most 5 devices', async () => {
+    const { store, boss, ann } = await world();
+    const sub = fakeSubscription(1);
+    expect((await adminP(store, boss.token, { action: 'push-subscribe', subscription: sub }, { env: {} })).status).toBe(503);
+    expect((await adminP(store, ann.token, { action: 'push-subscribe', subscription: sub })).status).toBe(403);
+    const bad = [
+      null,
+      { ...sub, endpoint: 'http://web.push.apple.com/x' },
+      { ...sub, endpoint: 'https://127.0.0.1/x' },
+      { ...sub, endpoint: 'https://localhost/x' },
+      { ...sub, endpoint: `https://web.push.apple.com/${'x'.repeat(1100)}` },
+      { ...sub, keys: { p256dh: 'short', auth: sub.keys.auth } },
+      { ...sub, keys: { p256dh: sub.keys.p256dh, auth: 'AAAA' } },
+      { endpoint: sub.endpoint },
+    ];
+    for (const subscription of bad) expect((await adminP(store, boss.token, { action: 'push-subscribe', subscription })).status).toBe(400);
+
+    expect((await adminP(store, boss.token, { action: 'push-subscribe', subscription: sub })).body).toEqual({ ok: true, devices: 1 });
+    expect((await adminP(store, boss.token, { action: 'push-subscribe', subscription: sub })).body.devices).toBe(1);
+    for (let i = 2; i <= 6; i++) await adminP(store, boss.token, { action: 'push-subscribe', subscription: fakeSubscription(i) });
+    const stored = JSON.parse((await store.get(`push:${boss.id}`))!) as { endpoint: string; keys: unknown; added: number }[];
+    expect(stored.map((s) => s.endpoint.slice(-5))).toEqual(['sub-2', 'sub-3', 'sub-4', 'sub-5', 'sub-6']); // the oldest went
+    expect(stored[0]).toEqual({ endpoint: fakeSubscription(2).endpoint, keys: fakeSubscription(2).keys, added: NOW });
+    expect((await statusOf(store, boss.token)).body.admin!.push.devices).toBe(5);
+
+    expect((await adminP(store, boss.token, { action: 'push-unsubscribe', endpoint: fakeSubscription(3).endpoint })).body).toEqual({ ok: true, devices: 4 });
+    expect((await adminP(store, boss.token, { action: 'push-unsubscribe', endpoint: 'https://nope.example/x' })).body.devices).toBe(4);
+    expect((await adminP(store, boss.token, { action: 'push-unsubscribe' })).status).toBe(400);
+  });
+
+  it('push-test sends to every device, reports how many accepted it and drops the gone ones', async () => {
+    const { store, boss } = await world();
+    expect((await adminP(store, boss.token, { action: 'push-test' }, { env: {} })).status).toBe(503);
+    const push = fakePush((e) => (e.endsWith('sub-2') ? 404 : 201));
+    expect((await adminP(store, boss.token, { action: 'push-test' }, { push: push.send })).body).toEqual({ ok: true, sent: 0, devices: 0 });
+    for (const i of [1, 2, 3]) await adminP(store, boss.token, { action: 'push-subscribe', subscription: fakeSubscription(i) });
+    const r = await adminP(store, boss.token, { action: 'push-test' }, { push: push.send });
+    expect(r.body).toEqual({ ok: true, sent: 2, devices: 2 });
+    expect(push.calls.map((c) => c.payload)).toEqual(Array(3).fill({ title: '點點 · Test', body: 'Notifications work on this device.', url: '#/settings', tag: 'test' }));
+  });
+
+  it('status gives the admin the public key (null without keys) and the device count', async () => {
+    const { store, boss } = await world();
+    const statusEnv = async (e: NodeJS.ProcessEnv) => ((await (await handleStatus(req('/api/status', { token: boss.token }), store, NOW, e)).json()) as StatusResponse).admin!;
+    expect(await statusEnv({})).toEqual({ pendingCount: 0, signupMode: 'approval', push: { publicKey: null, devices: 0 } });
+    await makeUser(store, { status: 'pending' });
+    await makeUser(store, { status: 'pending' });
+    expect(await statusEnv(env)).toEqual({ pendingCount: 2, signupMode: 'approval', push: { publicKey: FAKE_VAPID_ENV.VAPID_PUBLIC_KEY, devices: 0 } });
+  });
 });

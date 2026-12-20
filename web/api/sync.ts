@@ -5,13 +5,15 @@
 // Every cursor carries the log's epoch, so a wiped/replaced store is detected and the devices
 // re-upload their full history (SyncResponse.reset). The legacy claim renames the old shared log
 // (epoch included) into the admin's, so cursors from before accounts stay valid.
+// §13 An account waiting for approval gets 403 `pending` before anything is read or written (not even a rate-limit
+// counter or the log's epoch): its practice stays on its devices until the admin approves it.
 // Per call: 3–4 session reads + 1 rate-limit script + 1 epoch script + append scripts (only when
 // there are events, ≤ 500 per script) + 1 read pipeline.
 import { randomBytes } from 'node:crypto';
 import type { AnswerEvent, CardType, EventKind, Exercise, SyncRequest, SyncResponse } from '../src/engine/types.js';
 import { BODY_LIMITS, HttpError, handle, minuteBucket, ok, readJsonLimited, utcDay, windowRules, type LimitRule } from './_guard.js';
 import { getStore, type Store } from './_store.js';
-import { requireUser, userLog } from './_users.js';
+import { MESSAGES, requireUser, userLog } from './_users.js';
 
 export const MAX_EVENTS = 2000;
 /** Stored entries scanned per response (the response holds at most this many events). */
@@ -117,6 +119,7 @@ export interface SyncOptions {
 export async function handleSync(request: Request, store: Store | null, now: number, opts: SyncOptions = {}): Promise<Response> {
   if (!store) throw new HttpError('not-configured', 'Sync storage is not set up yet.');
   const user = await requireUser(request, store, now);
+  if (user.status === 'pending') throw new HttpError('pending', MESSAGES.pending);
   const body = await readJsonLimited(request, BODY_LIMITS.sync);
   const LOG = userLog(user.id);
 

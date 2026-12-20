@@ -16,9 +16,9 @@ const flush = () => act(async () => { await new Promise((r) => setTimeout(r, 0))
 const click = async (el: HTMLElement) => { await act(async () => { fireEvent.click(el); }); await flush(); };
 const NOW = Date.now(), H = 3_600_000, D = 24 * H;
 const USERS: AdminUser[] = [
-  { ...ALEX, created: NOW - 40 * D, lastSeen: NOW - 5 * 60_000, events: 18_342 },
-  { id: 'u3', username: 'sam_k', admin: false, ai: false, created: NOW - 2 * D, lastSeen: null, events: 48 },
-  { id: 'u2', username: 'mei', admin: false, ai: true, created: NOW - 10 * D, lastSeen: NOW - 3 * D, events: 2_410 },
+  { ...ALEX, status: 'active', created: NOW - 40 * D, lastSeen: NOW - 5 * 60_000, events: 18_342 },
+  { id: 'u3', username: 'sam_k', admin: false, ai: false, status: 'active', created: NOW - 2 * D, lastSeen: null, events: 48 },
+  { id: 'u2', username: 'mei', admin: false, ai: true, status: 'active', created: NOW - 10 * D, lastSeen: NOW - 3 * D, events: 2_410 },
 ];
 
 async function open(handler: (c: ApiCall) => ApiReply = () => [200, { users: USERS }], account = ALEX) {
@@ -134,5 +134,57 @@ describe('#/admin (§12)', () => {
     expect(relTime(now - 3 * H, now)).toBe('3 h ago');
     expect(relTime(now - 30 * H, now)).toBe('yesterday');
     expect(relTime(now - 5 * D, now)).toBe('5 days ago');
+  });
+});
+
+describe('#/admin waiting for approval (§13)', () => {
+  const PAT: AdminUser = { id: 'u7', username: 'pat', admin: false, ai: false, status: 'pending', created: NOW - 2 * H, lastSeen: NOW - 2 * H, events: 0 };
+  const LEE: AdminUser = { id: 'u8', username: 'lee', admin: false, ai: false, status: 'pending', created: NOW - 30 * 60_000, lastSeen: null, events: 0 };
+  const ALL = [LEE, PAT, ...USERS];
+  const waitList = () => within(screen.getByRole('list', { name: 'Waiting for approval' })).getAllByRole('listitem');
+
+  it('pending people come first, in their own list, with Approve / Reject and no Talk & Speaking switch', async () => {
+    await open(() => [200, { users: ALL }]);
+    expect(waitList().map((r) => r.getAttribute('aria-label'))).toEqual(['lee', 'pat']);
+    expect(rows().map((r) => r.getAttribute('aria-label'))).toEqual(['sam_k', 'mei', 'alex']);
+    expect(document.querySelector('.adm-sum')!.textContent).toBe('5 accounts · 2 waiting · 2 with Talk & Speaking');
+    const pat = row('pat');
+    expect(pat.getByText('Waiting')).toBeTruthy();
+    expect(pat.getByText('Signed up 2 h ago')).toBeTruthy();
+    expect(pat.getByRole('button', { name: 'Approve pat' })).toBeTruthy();
+    expect(pat.getByRole('button', { name: 'Reject pat' })).toBeTruthy();
+    expect(pat.queryByRole('switch')).toBeNull();
+  });
+
+  it('Approve: sends approve; the person moves to the accounts list', async () => {
+    const { api } = await open((c) => c.body.action === 'list' ? [200, { users: ALL }] : [200, { ok: true }]);
+    await click(row('pat').getByRole('button', { name: 'Approve pat' }));
+    expect(api.of('/api/admin').at(-1)!.body).toEqual({ action: 'approve', userId: 'u7' });
+    expect(waitList().map((r) => r.getAttribute('aria-label'))).toEqual(['lee']);
+    expect(rows().map((r) => r.getAttribute('aria-label'))).toEqual(['pat', 'sam_k', 'mei', 'alex']);
+    expect(screen.getByText('pat is approved · their practice syncs now')).toBeTruthy();
+    expect(row('pat').getByRole('switch', { name: 'Allow Talk & Speaking for pat' })).toBeTruthy();
+  });
+
+  it('Reject: a confirm, then delete; the person is gone (Cancel keeps them)', async () => {
+    const { api } = await open((c) => c.body.action === 'list' ? [200, { users: ALL }] : [200, { ok: true }]);
+    await click(row('lee').getByRole('button', { name: 'Reject lee' }));
+    let dialog = within(screen.getByRole('dialog', { name: 'Reject lee?' }));
+    await click(dialog.getByRole('button', { name: 'Cancel' }));
+    expect(api.of('/api/admin')).toHaveLength(1);
+    await click(row('lee').getByRole('button', { name: 'Reject lee' }));
+    dialog = within(screen.getByRole('dialog', { name: 'Reject lee?' }));
+    expect(dialog.getByText(/Their account is deleted/)).toBeTruthy();
+    await click(dialog.getByRole('button', { name: 'Reject' }));
+    expect(api.of('/api/admin').at(-1)!.body).toEqual({ action: 'delete', userId: 'u8' });
+    expect(waitList().map((r) => r.getAttribute('aria-label'))).toEqual(['pat']);
+    expect(screen.getByText('lee was rejected')).toBeTruthy();
+  });
+
+  it('a failed approve keeps them waiting and says why', async () => {
+    await open((c) => c.body.action === 'list' ? [200, { users: ALL }] : 'down');
+    await click(row('pat').getByRole('button', { name: 'Approve pat' }));
+    expect(waitList().map((r) => r.getAttribute('aria-label'))).toEqual(['lee', 'pat']);
+    expect(screen.getByText('Can’t reach the server. Try again when you’re online.')).toBeTruthy();
   });
 });

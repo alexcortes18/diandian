@@ -12,10 +12,11 @@
 // Every multi-step operation is atomic: one Lua script in Redis, one synchronous block in memory.
 // Scripts only touch keys they are given in KEYS (no keys built inside Lua).
 //
-// Key layout (all under `dd:`; CONTRACTS §12):
+// Key layout (all under `dd:`; CONTRACTS §12, §13):
 //   user:<username>  JSON record           userid:<id>   username        users  SET of usernames
 //   admin            id of the admin       sess:<hash>   JSON session    usess:<id>  SET of session hashes
 //   log:<name> LIST  ids:<name> SET        epoch:<name>  the log's epoch (sync; name = 'u:<id>', legacy 'events')
+//   signup-mode      approval|open|closed  push:<id>     JSON list of the admin's push subscriptions
 //   rl:…, talk:…, speech:…, ai:…           counters with a TTL
 
 export interface CounterRule {
@@ -35,6 +36,10 @@ export const KEYS = {
   log: (name: string) => `log:${name}`,
   ids: (name: string) => `ids:${name}`,
   epoch: (name: string) => `epoch:${name}`,
+  /** §13 approval | open | closed (missing = approval). */
+  signupMode: 'signup-mode',
+  /** §13 JSON array of the admin's push subscriptions. */
+  push: (id: string) => `push:${id}`,
 } as const;
 
 export interface NewAccount {
@@ -96,6 +101,8 @@ export interface Store {
   getex(key: string, ttlSec: number): Promise<string | null>;
   /** Sets `key` to `next` only while it still holds `expected` (TTL kept). */
   cas(key: string, expected: string, next: string): Promise<boolean>;
+  /** Plain SET without a TTL (any old value and TTL are replaced). `nx`: only when the key is missing. True when written. */
+  set(key: string, value: string, opts?: { nx?: boolean }): Promise<boolean>;
   smembers(key: string): Promise<string[]>;
 
   /* ── accounts (atomic) ── */
@@ -153,7 +160,7 @@ export class MemoryStore implements Store {
     this.data.set(key, { t: 'str', v: String(next), exp });
     return next;
   }
-  private set(key: string, create: boolean): Set<string> | null {
+  private setOf(key: string, create: boolean): Set<string> | null {
     const e = this.live(key);
     if (e) {
       if (e.t !== 'set') throw new Error('WRONGTYPE');
@@ -215,7 +222,7 @@ export class MemoryStore implements Store {
   }
   async appendLog(name: string, entries: { id: string; value: string }[], max = -1) {
     if (entries.length === 0) return { added: 0, length: this.list(PREFIX + KEYS.log(name), false)?.length ?? 0, full: [] };
-    const ids = this.set(PREFIX + KEYS.ids(name), true)!;
+    const ids = this.setOf(PREFIX + KEYS.ids(name), true)!;
     const log = this.list(PREFIX + KEYS.log(name), true)!;
     const full: string[] = [];
     let added = 0;
@@ -269,15 +276,20 @@ export class MemoryStore implements Store {
     e.v = next;
     return true;
   }
+  async set(key: string, value: string, opts: { nx?: boolean } = {}) {
+    if (opts.nx && this.live(PREFIX + key)) return false;
+    this.data.set(PREFIX + key, { t: 'str', v: value, exp: 0 });
+    return true;
+  }
   async smembers(key: string) {
-    return [...(this.set(PREFIX + key, false) ?? [])];
+    return [...(this.setOf(PREFIX + key, false) ?? [])];
   }
 
   async createAccount(a: NewAccount): Promise<CreateAccountResult> {
     const P = PREFIX;
     if (this.live(P + KEYS.user(a.username))) return { status: 'taken', admin: false, migrated: 0 };
     const claim = a.claim && !this.live(P + KEYS.admin);
-    if (!claim && (this.set(P + KEYS.users, false)?.size ?? 0) >= a.maxUsers) return { status: 'full', admin: false, migrated: 0 };
+    if (!claim && (this.setOf(P + KEYS.users, false)?.size ?? 0) >= a.maxUsers) return { status: 'full', admin: false, migrated: 0 };
     let migrated = 0;
     if (claim) {
       this.data.set(P + KEYS.admin, { t: 'str', v: a.id, exp: 0 });
@@ -292,7 +304,7 @@ export class MemoryStore implements Store {
     }
     this.data.set(P + KEYS.user(a.username), { t: 'str', v: claim ? a.adminRecord : a.record, exp: 0 });
     this.data.set(P + KEYS.userid(a.id), { t: 'str', v: a.username, exp: 0 });
-    this.set(P + KEYS.users, true)!.add(a.username);
+    this.setOf(P + KEYS.users, true)!.add(a.username);
     return { status: 'ok', admin: claim, migrated };
   }
   async deleteAccount(a: { username: string; id: string; log: string; sessions: string[] }) {
@@ -301,19 +313,19 @@ export class MemoryStore implements Store {
     if (this.str(P + KEYS.userid(a.id)) !== a.username) return 'missing' as const;
     for (const h of a.sessions) this.del(P + KEYS.sess(h));
     for (const k of [KEYS.usess(a.id), KEYS.log(a.log), KEYS.ids(a.log), KEYS.epoch(a.log), KEYS.user(a.username), KEYS.userid(a.id)]) this.del(P + k);
-    this.set(P + KEYS.users, false)?.delete(a.username);
+    this.setOf(P + KEYS.users, false)?.delete(a.username);
     this.dropIfEmpty(P + KEYS.users);
     return 'ok' as const;
   }
   async createSession(uid: string, hash: string, value: string, ttlSec: number) {
     this.data.set(PREFIX + KEYS.sess(hash), { t: 'str', v: value, exp: this.now() + ttlSec * 1000 });
-    const s = this.set(PREFIX + KEYS.usess(uid), true)!;
+    const s = this.setOf(PREFIX + KEYS.usess(uid), true)!;
     s.add(hash);
     return s.size;
   }
   async endSessions(uid: string, hashes: string[]) {
     for (const h of hashes) this.del(PREFIX + KEYS.sess(h));
-    const s = this.set(PREFIX + KEYS.usess(uid), false);
+    const s = this.setOf(PREFIX + KEYS.usess(uid), false);
     if (s) for (const h of hashes) s.delete(h);
     this.dropIfEmpty(PREFIX + KEYS.usess(uid));
   }
@@ -542,6 +554,10 @@ export class RedisRestStore implements Store {
   }
   async cas(key: string, expected: string, next: string) {
     return Number(await this.evalScript(LUA_CAS, [key], [expected, next])) === 1;
+  }
+  async set(key: string, value: string, opts: { nx?: boolean } = {}) {
+    // Upstash answers "OK", or null when NX found the key.
+    return (await this.command(opts.nx ? ['SET', PREFIX + key, value, 'NX'] : ['SET', PREFIX + key, value])) !== null;
   }
   async smembers(key: string) {
     const res = (await this.command(['SMEMBERS', PREFIX + key])) as RedisValue[] | null;

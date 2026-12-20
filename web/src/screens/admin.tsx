@@ -1,6 +1,7 @@
 // #/admin (CONTRACTS §12, admin only, not in the nav): every account, newest first, with created, last seen,
 // events and the Admin / Talk & Speaking chips. Per user: "Allow Talk & Speaking", Reset password, Delete (confirm by
 // typing the username; the admin row has no delete).
+// §13 People waiting for approval come first, in their own list, with Approve and Reject (= delete, after a confirm).
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AdminUser } from '../engine/types';
 import { adminCall, endSession, passwordProblem } from '../ui/auth';
@@ -50,6 +51,7 @@ export function AdminScreen() {
   const [busyIds, setBusyIds] = useState<Set<string>>(new Set());
   const [reset, setReset] = useState<AdminUser | null>(null);
   const [del, setDel] = useState<AdminUser | null>(null);
+  const [reject, setReject] = useState<AdminUser | null>(null);
   const live = useRef(true);
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
   const token = s.token;
@@ -95,7 +97,24 @@ export function AdminScreen() {
     }
   };
 
+  const approve = async (u: AdminUser) => {
+    busy(u.id, true);
+    const r = await adminCall({ action: 'approve', userId: u.id }, token);
+    if (!live.current) return;
+    busy(u.id, false);
+    if (r.ok) {
+      patchUser(u.id, { status: 'active' });
+      clearStatusCache(); // the pending count in Settings
+      show(`${u.username} is approved · their practice syncs now`);
+    } else {
+      const t = failText(r);
+      if (t) show(t);
+    }
+  };
+
   const users = load.s === 'ok' ? load.users : [];
+  const waiting = users.filter((u) => u.status === 'pending');
+  const accounts = users.filter((u) => u.status !== 'pending');
   const withAi = users.filter((u) => u.ai).length;
 
   return (
@@ -140,14 +159,29 @@ export function AdminScreen() {
         {load.s === 'ok' && users.length > 0 && (
           <>
             <p className="adm-sum">
-              <b className="num">{fmt(users.length)}</b> account{users.length === 1 ? '' : 's'} · <b className="num">{fmt(withAi)}</b> with Talk &amp; Speaking
+              <b className="num">{fmt(users.length)}</b> account{users.length === 1 ? '' : 's'}
+              {waiting.length > 0 && <> · <b className="num">{fmt(waiting.length)}</b> waiting</>}
+              {' · '}<b className="num">{fmt(withAi)}</b> with Talk &amp; Speaking
             </p>
-            <ul className="adm-list" aria-label="Users, newest first">
-              {users.map((u) => (
-                <UserRow key={u.id} u={u} me={u.id === s.account?.id} busy={busyIds.has(u.id)} wide={mac}
-                  onAi={(v) => void setAi(u, v)} onReset={() => setReset(u)} onDelete={() => setDel(u)} />
-              ))}
-            </ul>
+            {waiting.length > 0 && (
+              <>
+                <h2 className="adm-h">Waiting for approval</h2>
+                <ul className="adm-list adm-wait" aria-label="Waiting for approval">
+                  {waiting.map((u) => (
+                    <PendingRow key={u.id} u={u} busy={busyIds.has(u.id)} onApprove={() => void approve(u)} onReject={() => setReject(u)} />
+                  ))}
+                </ul>
+                {accounts.length > 0 && <h2 className="adm-h">Accounts</h2>}
+              </>
+            )}
+            {accounts.length > 0 && (
+              <ul className="adm-list" aria-label="Users, newest first">
+                {accounts.map((u) => (
+                  <UserRow key={u.id} u={u} me={u.id === s.account?.id} busy={busyIds.has(u.id)} wide={mac}
+                    onAi={(v) => void setAi(u, v)} onReset={() => setReset(u)} onDelete={() => setDel(u)} />
+                ))}
+              </ul>
+            )}
           </>
         )}
       </div>
@@ -158,6 +192,10 @@ export function AdminScreen() {
       {del && (
         <DeleteDialog user={del} token={token} onFail={failText}
           onClose={(done) => { setDel(null); if (done) { patchUser(del.id, null); show(`${del.username} was deleted`); } }} />
+      )}
+      {reject && (
+        <RejectDialog user={reject} token={token} onFail={failText}
+          onClose={(done) => { setReject(null); if (done) { patchUser(reject.id, null); clearStatusCache(); show(`${reject.username} was rejected`); } }} />
       )}
       {toast}
     </section>
@@ -213,7 +251,56 @@ function UserRow({ u, me, busy, onAi, onReset, onDelete }: {
   );
 }
 
+/** §13 Someone waiting for approval: when they joined, and Approve / Reject. */
+function PendingRow({ u, busy, onApprove, onReject }: { u: AdminUser; busy: boolean; onApprove: () => void; onReject: () => void }) {
+  return (
+    <li className="au pending" aria-label={u.username}>
+      <div className="au-top">
+        <span className="acct-av" aria-hidden="true">{[...u.username][0]?.toUpperCase()}</span>
+        <div className="au-id">
+          <div className="au-name">
+            <b>{u.username}</b>
+            <span className="chip-mini pending">Waiting</span>
+          </div>
+          <div className="au-seen">Signed up {relTime(u.created)}</div>
+          <div className="au-meta">
+            <span>Last seen {relTime(u.lastSeen)}</span>
+          </div>
+        </div>
+      </div>
+      <div className="au-ctl">
+        <div className="au-btns wide">
+          <button type="button" className="au-btn danger press" onClick={onReject} disabled={busy} aria-label={`Reject ${u.username}`}>
+            <Icon name="close" size={16} />Reject
+          </button>
+          <button type="button" className="au-btn approve press" onClick={onApprove} disabled={busy} aria-label={`Approve ${u.username}`}>
+            <Icon name="check" size={16} />{busy ? 'Approving…' : 'Approve'}
+          </button>
+        </div>
+      </div>
+    </li>
+  );
+}
+
 type FailFn = (r: { error: string; message: string }) => string | null;
+
+/** §13 Reject = delete the pending account (a plain confirm: there is no synced progress to lose). */
+function RejectDialog({ user, token, onFail, onClose }: { user: AdminUser; token: string | null; onFail: FailFn; onClose: (done: boolean) => void }) {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const submit = async () => {
+    setBusy(true); setErr(null);
+    const r = await adminCall({ action: 'delete', userId: user.id }, token);
+    setBusy(false);
+    if (r.ok) onClose(true);
+    else { const t = onFail(r); if (t) setErr(t); else onClose(false); }
+  };
+  return (
+    <FormDialog id="rj" title={`Reject ${user.username}?`} danger confirm={busy ? 'Rejecting…' : 'Reject'} busy={busy} error={err}
+      body="Their account is deleted. Anything they practised stays only on their own device."
+      onCancel={() => onClose(false)} onSubmit={() => void submit()} />
+  );
+}
 
 function ResetDialog({ user, token, onFail, onClose }: { user: AdminUser; token: string | null; onFail: FailFn; onClose: (done: boolean) => void }) {
   const [pw, setPw] = useState('');

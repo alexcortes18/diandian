@@ -1,0 +1,212 @@
+/* My words (#/words): the wall of small cards and the big card that flies out of a tile.
+   Theme tokens only (styles.css): --bg --card --soft --line --ink/2/3 --accent(-soft) --on-accent --good --warn --bad
+   --track --scrim --shadow. A tile and the big card share the flash-card look of .ck-face: var(--card) with an inset
+   hairline and var(--shadow). The page reuses .page.hm (home.css) for its width at each size.
+   Phone: 16 px gutter, 4 tiles a row. Mac: 6 a row from 760 px, 8 from 1100 px. */
+
+/* ───────────── page and header ───────────── */
+@media (max-width: 759px) {
+  .page.hm.wl { padding-left: max(16px, var(--safe-l)); padding-right: max(16px, var(--safe-r)); }
+}
+.wl .wl-head {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "back title sort" ". sub sub";
+  align-items: center; column-gap: 4px; margin: 0 0 12px;
+}
+.wl .wl-head > .icon-btn { grid-area: back; }
+.wl .wl-title { display: contents; }
+.wl .wl-title .h1 { grid-area: title; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wl .wl-title .d { grid-area: sub; font-size: calc(var(--k) * 13px); color: var(--ink2); font-weight: 500; margin-top: 1px; }
+
+.wl .wl-sort { grid-area: sort; position: relative; }
+.wl .wl-sort select {
+  appearance: none; -webkit-appearance: none; height: 32px; max-width: 136px; padding: 0 26px 0 12px; border-radius: 999px;
+  border: 1px solid var(--line); background: var(--card); color: var(--ink2); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
+}
+.wl .wl-sort select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.wl .wl-sort-ic { position: absolute; right: 9px; top: 9px; rotate: 90deg; color: var(--ink3); pointer-events: none; }
+
+/* filter chips: one row; on a narrow phone it scrolls sideways inside itself (never the page) */
+.wl .wl-chips {
+  display: flex; gap: 6px; margin: 0 -16px 16px; padding: 0 16px 2px; overflow-x: auto; scrollbar-width: none;
+}
+.wl .wl-chips::-webkit-scrollbar { display: none; }
+.wl .wl-chip {
+  flex: none; display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 13px; border-radius: 999px;
+  background: var(--card); border: 1px solid var(--line); color: var(--ink2); font-size: 14px; font-weight: 600; white-space: nowrap;
+}
+.wl .wl-chip .num { color: var(--ink3); font-weight: 650; }
+.wl .wl-chip .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--bad); }
+.wl .wl-chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.wl .wl-chip[aria-pressed="true"] .num { color: color-mix(in srgb, var(--on-accent) 78%, transparent); }
+.wl .wl-chip[aria-pressed="true"] .dot { box-shadow: 0 0 0 1.5px var(--on-accent); }
+.wl .wl-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* ───────────── the wall ───────────── */
+.wl .wl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(72px, 1fr)); gap: 8px; }
+.wl .wl-lv {
+  grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; margin: 14px 0 2px;
+  font-size: 13px; font-weight: 650; color: var(--ink2);
+}
+.wl .wl-lv:first-child { margin-top: 0; }
+.wl .wl-lv .lv-badge { width: 30px; height: 24px; border-radius: 8px; font-size: 11.5px; }
+.wl .wl-lv small { margin-left: auto; font-size: 12px; font-weight: 600; color: var(--ink3); }
+
+/* a tile: a tiny flash card. content-visibility skips off-screen tiles, so a wall of thousands scrolls smoothly. */
+.wt {
+  position: relative; display: grid; place-items: center; aspect-ratio: 4 / 5; min-width: 0; padding: 6px 5px 13px;
+  border-radius: 12px; background: var(--card); color: var(--ink); box-shadow: inset 0 0 0 1px var(--line), var(--shadow);
+  container-type: inline-size; content-visibility: auto; contain-intrinsic-size: auto 96px;
+  transition: transform .16s ease, box-shadow .16s ease;
+}
+.wt-hz {
+  font-family: var(--cjk); font-weight: 600; line-height: 1.12; letter-spacing: .5px; text-align: center;
+  font-size: min(34px, calc(74cqi / var(--n, 1))); max-width: 100%;
+}
+.wt.two .wt-hz { overflow-wrap: anywhere; }
+.wt.away { visibility: hidden; }
+.wt:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.wt.red { box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--bad) 55%, var(--line)), var(--shadow); }
+/* strength: three short bars (pinyin faded = all three) · learning = one amber · not started = none */
+.wt-m { position: absolute; left: 0; right: 0; bottom: 8px; display: flex; justify-content: center; gap: 3px; }
+.wt-m b { width: 7px; height: 3px; border-radius: 2px; background: var(--track); }
+.wt-m.s1 b:first-child, .wt-m.s2 b:nth-child(-n+2), .wt-m.s3 b { background: var(--good); }
+.wt.k-learning .wt-m b:first-child { background: var(--warn); }
+.wt-red { position: absolute; top: 7px; right: 7px; width: 6px; height: 6px; border-radius: 50%; background: var(--bad); }
+@media (hover: hover) {
+  .wt:hover { transform: translateY(-2px); }
+}
+.wt:active { transform: scale(.96); }
+
+.wl .wl-empty { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 6px; padding: 40px 12px 24px; }
+.wl .wl-empty b { font-size: 17px; font-weight: 650; }
+.wl .wl-empty span { font-size: 14px; color: var(--ink2); max-width: 320px; line-height: 1.45; }
+.wl .wl-empty .btn { width: auto; margin-top: 14px; height: 46px; padding: 0 22px; }
+.wl-empty-tiles { position: relative; width: 84px; height: 72px; margin-bottom: 10px; }
+.wl-empty-tiles i {
+  position: absolute; top: 6px; left: 26px; width: 34px; height: 44px; border-radius: 8px; background: var(--card);
+  box-shadow: inset 0 0 0 1px var(--line), var(--shadow);
+}
+.wl-empty-tiles i:nth-child(1) { rotate: -12deg; translate: -16px 6px; }
+.wl-empty-tiles i:nth-child(2) { rotate: 10deg; translate: 16px 4px; }
+
+@media (min-width: 760px) {
+  .wl .wl-head { margin-bottom: 16px; }
+  .wl .wl-head .h1 { font-size: calc(var(--k) * 32px); }
+  .wl .wl-chips { margin: 0 0 20px; padding: 0; flex-wrap: wrap; overflow: visible; }
+  .wl .wl-grid { grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 12px; }
+  .wl .wl-lv { margin-top: 20px; }
+  .wt { border-radius: 14px; padding-bottom: 15px; contain-intrinsic-size: auto 130px; }
+  .wt-hz { font-size: min(44px, calc(74cqi / var(--n, 1))); }
+  .wt-m { bottom: 10px; }
+  .wt-m b { width: 9px; }
+}
+@media (min-width: 1100px) {
+  .wl .wl-grid { grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 14px; }
+  .wt { border-radius: 16px; contain-intrinsic-size: auto 160px; }
+  .wt-hz { font-size: min(52px, calc(74cqi / var(--n, 1))); }
+}
+
+/* ───────────── the big card (portal on <body>, above the tab bar, below the word bubble) ───────────── */
+.wf {
+  position: fixed; inset: 0; z-index: 40; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  padding: calc(var(--safe-t) + 16px) max(16px, var(--safe-r)) calc(var(--safe-b) + 16px) max(16px, var(--safe-l));
+}
+.wf-scrim { position: absolute; inset: 0; background: var(--scrim); touch-action: none; }
+.wf-stage {
+  position: relative; width: min(420px, 100%); height: min(640px, calc(100dvh - var(--safe-t) - var(--safe-b) - 48px));
+}
+.wf-card {
+  position: absolute; inset: 0; overflow: hidden; border-radius: 24px; background: var(--card); color: var(--ink);
+  box-shadow: inset 0 0 0 1px var(--line), var(--shadow); transform-origin: 0 0; will-change: transform;
+  touch-action: none; outline: none; -webkit-user-select: none; user-select: none;
+}
+.wf-card:focus-visible { box-shadow: inset 0 0 0 2px var(--accent), var(--shadow); }
+.wf-face { position: absolute; inset: 0; display: grid; place-items: center; padding-bottom: 6%; pointer-events: none; opacity: 0; }
+.wf-face span { font-family: var(--cjk); font-weight: 600; line-height: 1.12; letter-spacing: .5px; white-space: nowrap; color: var(--ink); }
+.wf-body { position: absolute; inset: 0; display: flex; flex-direction: column; transform-origin: 50% 0; }
+
+.wf-top { display: flex; align-items: center; gap: 6px; padding: 12px 12px 0 16px; min-height: 52px; }
+.wf-tag {
+  display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 999px;
+  background: var(--soft); color: var(--ink2); font-size: 12.5px; font-weight: 600; white-space: nowrap;
+}
+.wf-tag.red { background: var(--bad-soft); color: var(--bad); }
+.wf-tag.red i { width: 7px; height: 7px; border-radius: 50%; background: var(--bad); }
+.wf-x { margin-left: auto; width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; color: var(--ink2); flex: none; }
+.wf-x:focus-visible, .wf-arrow:focus-visible, .wf-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.wf-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; touch-action: none; padding: 0 22px 14px; }
+.wf-scroll[data-over="1"] { touch-action: pan-y; }
+.wf-content {
+  min-height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center;
+  container-type: inline-size; padding: 4px 0 6px;
+}
+.wf-card .ck-hz.wf-hz { --hz: 72px; font-size: min(var(--hz), calc(78cqi / var(--n, 2))); }
+.wf-card .ck-py-row { margin-top: 6px; }
+.wf-card .wf-mean { font-size: 18px; line-height: 1.35; margin-top: 8px; max-width: 34ch; }
+.wf-card .in-note { margin-top: 6px; }
+.wf-mem {
+  display: inline-flex; align-items: center; gap: 7px; margin-top: 12px; padding: 5px 11px; border-radius: 999px;
+  background: var(--soft); font-size: 13px; font-weight: 550; color: var(--ink2); text-align: left;
+}
+.wf-mem i { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--ink3); }
+.wf-mem.t-known i { background: var(--good); }
+.wf-mem.t-learning i { background: var(--warn); }
+.wf-card .wf-ex { margin-top: 18px; padding-top: 14px; }
+.wf-card .wf-ex .s { font-size: 20px; line-height: 2.05; }
+.wf-chars {
+  display: grid; gap: 6px; width: 100%; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); text-align: left;
+}
+.wf-ch { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.wf-ch .c { flex: none; width: 40px; height: 40px; border-radius: 10px; background: var(--soft); display: grid; place-items: center; font-size: 22px; }
+.wf-ch .t { min-width: 0; font-size: 15px; font-weight: 600; line-height: 1.3; }
+.wf-ch .t small { display: block; font-size: 13px; font-weight: 450; color: var(--ink2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.wf-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px 10px 8px; border-top: 1px solid var(--line); }
+.wf-nav { display: flex; align-items: center; gap: 2px; font-size: 13px; font-weight: 600; color: var(--ink2); }
+.wf-nav .num { min-width: 64px; text-align: center; }
+.wf-arrow { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; color: var(--ink); }
+.wf-arrow:disabled { color: var(--ink3); opacity: .5; }
+.wf-open {
+  display: inline-flex; align-items: center; gap: 2px; height: 40px; padding: 0 10px 0 14px; border-radius: 12px;
+  background: var(--accent-soft); color: var(--accent); font-size: 14px; font-weight: 650; white-space: nowrap;
+}
+
+/* Mac: arrows beside the card and the key hints under it */
+.wf-side { display: none; }
+.wf-keys { margin-top: 14px; opacity: 0; transition: opacity .18s ease; pointer-events: none; position: relative; }
+.wf-keys.on { opacity: 1; }
+.wf-keys .keys { margin: 0; padding: 7px 14px; border-radius: 999px; background: var(--card); box-shadow: inset 0 0 0 1px var(--line); }
+@media (max-width: 759px) {
+  .wf-keys { display: none; }
+}
+@media (min-width: 760px) {
+  .wf-stage { width: min(440px, 100%); height: min(660px, calc(100dvh - 120px)); }
+  .wf-side {
+    display: grid; place-items: center; position: absolute; top: 50%; width: 48px; height: 48px; margin-top: -24px; border-radius: 50%;
+    background: var(--card); color: var(--ink); box-shadow: inset 0 0 0 1px var(--line), var(--shadow); animation: fadeIn .18s ease;
+  }
+  .wf-side.prev { left: -72px; }
+  .wf-side.next { right: -72px; }
+  .wf-side:disabled { opacity: .35; }
+  .wf-card .ck-hz.wf-hz { --hz: 84px; }
+  .wf-scroll { padding: 0 28px 16px; }
+}
+@media (hover: hover) {
+  .wf-x:hover, .wf-arrow:not(:disabled):hover { background: var(--soft); }
+  .wf-side:not(:disabled):hover { color: var(--accent); }
+  .wf-open:hover { background: color-mix(in srgb, var(--accent-soft) 70%, var(--accent)); color: var(--on-accent); }
+}
+
+/* moving along the wall: the next word slides in from the side it came from */
+.wf-content.in-r { animation: wfInR .24s cubic-bezier(.2, .8, .3, 1); }
+.wf-content.in-l { animation: wfInL .24s cubic-bezier(.2, .8, .3, 1); }
+@keyframes wfInR { from { opacity: 0; transform: translateX(40px); } to { opacity: 1; transform: none; } }
+@keyframes wfInL { from { opacity: 0; transform: translateX(-40px); } to { opacity: 1; transform: none; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .wt { transition: none; }
+  .wt:hover, .wt:active { transform: none; }
+  .wf-content.in-r, .wf-content.in-l { animation: fadeIn .16s ease; }
+  .wf-side { animation: none; }
+}

@@ -49,6 +49,15 @@ async function scenario(store: Store): Promise<unknown[]> {
   log('cas right', await store.cas('user:bob', bob, bob2));
   log('cas result', await store.get('user:bob'));
 
+  // §13 plain SET (sign-up mode) and SET NX (the first push subscription list)
+  log('set', await store.set('signup-mode', 'open'));
+  log('set again', await store.set('signup-mode', 'closed'));
+  log('set nx taken', await store.set('signup-mode', 'approval', { nx: true }));
+  log('set nx free', await store.set('push:A', '[]', { nx: true }));
+  log('set values', await store.mget(['signup-mode', 'push:A']));
+  log('cas after set nx', await store.cas('push:A', '[]', '[1]'));
+  log('set over a set key', [await store.set('usess:B', 'x', { nx: true }), (await store.smembers('usess:B')).sort()]);
+
   log('cap append', await store.appendLog('u:B', [ev(10), ev(11), ev(12)], 2));
   log('dup append', await store.appendLog('u:B', [ev(10)], 2));
   log('lengths', await store.logLengths(['u:B', 'u:A', 'u:none']));

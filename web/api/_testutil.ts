@@ -1,4 +1,5 @@
 // Test helpers (underscore: not a Vercel function).
+import type { AccountStatus } from '../src/engine/types.js';
 import { KEYS, type Store } from './_store.js';
 import { hashPassword, LEGACY_LOG, newId, startSession, userLog, type UserRecord } from './_users.js';
 
@@ -38,18 +39,18 @@ let n = 0;
  */
 export async function makeUser(
   store: Store,
-  opts: { username?: string; admin?: boolean; ai?: boolean; password?: string; now?: number } = {},
+  opts: { username?: string; admin?: boolean; ai?: boolean; password?: string; now?: number; status?: AccountStatus } = {},
 ): Promise<TestUser> {
   const now = opts.now ?? Date.now();
   const id = newId();
   const username = opts.username ?? `user${++n}`;
   const { salt, hash } = opts.password ? await hashPassword(opts.password) : { salt: 'c2FsdA', hash: 'aGFzaA' };
-  const record: UserRecord = { id, username, salt, hash, created: now, admin: false, ai: opts.ai ?? false, lastSeen: now };
+  const record: UserRecord = { id, username, salt, hash, created: now, admin: false, ai: opts.ai ?? false, lastSeen: now, status: opts.status ?? 'active' };
   const res = await store.createAccount({
     username,
     id,
     record: JSON.stringify(record),
-    adminRecord: JSON.stringify({ ...record, admin: true, ai: true }),
+    adminRecord: JSON.stringify({ ...record, admin: true, ai: true, status: 'active' }),
     maxUsers: 1_000_000,
     claim: opts.admin ?? false,
     legacyLog: LEGACY_LOG,
@@ -72,4 +73,34 @@ export async function defaultUser(store: Store): Promise<TestUser> {
 export async function recordOf(store: Store, username: string): Promise<UserRecord | null> {
   const raw = await store.get(KEYS.user(username));
   return raw === null ? null : (JSON.parse(raw) as UserRecord);
+}
+
+/* ───────────── §13 push fakes (never real keys) ───────────── */
+
+/** Well-formed but fake VAPID settings (a 65-byte "point" of 7s, a 32-byte "key" of 9s). Only for mocked senders. */
+export const FAKE_VAPID_ENV = {
+  VAPID_PUBLIC_KEY: Buffer.concat([Buffer.from([4]), Buffer.alloc(64, 7)]).toString('base64url'),
+  VAPID_PRIVATE_KEY: Buffer.alloc(32, 9).toString('base64url'),
+};
+
+/** A browser-shaped push subscription with fake keys. */
+export function fakeSubscription(n: number, host = 'web.push.apple.com') {
+  return {
+    endpoint: `https://${host}/sub-${n}`,
+    expirationTime: null,
+    keys: {
+      p256dh: Buffer.concat([Buffer.from([4]), Buffer.alloc(64, n % 250)]).toString('base64url'),
+      auth: Buffer.alloc(16, n % 250).toString('base64url'),
+    },
+  };
+}
+
+/** A fake push sender: records every call and answers with `status(endpoint)` (default 201). */
+export function fakePush(status: (endpoint: string) => number | Promise<number> = () => 201) {
+  const calls: { endpoint: string; payload: { title: string; body: string; url: string; tag?: string }; ttl: number }[] = [];
+  const send = async (sub: { endpoint: string }, payload: string, opts: { ttl: number }) => {
+    calls.push({ endpoint: sub.endpoint, payload: JSON.parse(payload), ttl: opts.ttl });
+    return status(sub.endpoint);
+  };
+  return { send, calls };
 }

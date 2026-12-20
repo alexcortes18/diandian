@@ -34,7 +34,7 @@ export interface ApiStatus {
 }
 
 const sameAccount = (a: Account | null, b: Account | null) =>
-  !!a && !!b && a.id === b.id && a.username === b.username && a.admin === b.admin && a.ai === b.ai;
+  !!a && !!b && a.id === b.id && a.username === b.username && a.admin === b.admin && a.ai === b.ai && a.status === b.status;
 
 /** Talk & Speaking switched off for this account (the admin turns them on). */
 export const AI_OFF = 'Ask the admin to turn on Talk & Speaking for your account.';

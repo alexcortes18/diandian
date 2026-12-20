@@ -4,7 +4,8 @@ import { FAILS_PER_USER_15MIN, handleAuth, LOGIN_PER_IP_15MIN, SIGNUP_PER_DAY, S
 import { handleStatus } from './status';
 import { handleSync } from './sync';
 import { MemoryStore } from './_store';
-import { CODE, makeUser, recordOf, req } from './_testutil';
+import { CODE, FAKE_VAPID_ENV, fakePush, fakeSubscription, makeUser, recordOf, req } from './_testutil';
+import type { PushSend } from './_push';
 import { MAX_ACCOUNTS, SESSION_TTL_SEC, userLog } from './_users';
 
 const NOW = Date.UTC(2026, 11, 19, 12);
@@ -46,10 +47,11 @@ describe('signup and login', () => {
     const r = await signup(store, '  Alex.Chen ', 'correct horse');
     expect(r.status).toBe(200);
     expect(r.body.token).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    expect(r.body.account).toEqual({ id: expect.stringMatching(/^[A-Za-z0-9_-]{16}$/), username: 'alex.chen', admin: false, ai: false });
+    // §13 the default sign-up mode is 'approval': a new account waits for the admin
+    expect(r.body.account).toEqual({ id: expect.stringMatching(/^[A-Za-z0-9_-]{16}$/), username: 'alex.chen', admin: false, ai: false, status: 'pending' });
     expect(r.body.migrated).toBeUndefined();
     const rec = (await recordOf(store, 'alex.chen'))!;
-    expect(rec).toMatchObject({ id: r.body.account!.id, username: 'alex.chen', admin: false, ai: false, created: NOW, lastSeen: NOW });
+    expect(rec).toMatchObject({ id: r.body.account!.id, username: 'alex.chen', admin: false, ai: false, created: NOW, lastSeen: NOW, status: 'pending' });
     expect(Buffer.from(rec.salt, 'base64url')).toHaveLength(16);
     expect(Buffer.from(rec.hash, 'base64url')).toHaveLength(32);
     expect(JSON.stringify(rec)).not.toContain('correct horse');
@@ -219,7 +221,7 @@ describe('legacy claim (the old access code on signup)', () => {
     const old = await seedLegacy(store);
     const r = await signup(store, 'alex', 'correct horse', { legacyCode: CODE });
     expect(r.status).toBe(200);
-    expect(r.body.account).toMatchObject({ username: 'alex', admin: true, ai: true });
+    expect(r.body.account).toMatchObject({ username: 'alex', admin: true, ai: true, status: 'active' });
     expect(r.body.migrated).toBe(3);
     const id = r.body.account!.id;
     expect(await store.get('admin')).toBe(id);
@@ -242,10 +244,12 @@ describe('legacy claim (the old access code on signup)', () => {
     const first = await signup(store, 'alex', 'correct horse', { legacyCode: CODE });
     const second = await signup(store, 'mallory', 'correct horse', { legacyCode: CODE });
     expect(second.status).toBe(200);
-    expect(second.body.account).toMatchObject({ admin: false, ai: false });
+    expect(second.body.account).toMatchObject({ admin: false, ai: false, status: 'pending' });
     expect(second.body.migrated).toBeUndefined();
     expect(await store.get('admin')).toBe(first.body.account!.id);
-    expect((await sync(store, second.body.token!, 'x', null)).events).toEqual([]);
+    // §13 pending: sync refuses before touching anything
+    const res = await handleSync(req('/api/sync', { json: { deviceId: 'x', cursor: null, events: [] }, token: second.body.token! }), store, NOW).catch((e: { toResponse(): Response }) => e.toResponse());
+    expect(res.status).toBe(403);
     expect((await store.readLog(userLog(first.body.account!.id), 0, 10)).length).toBe(3);
   });
 
@@ -331,6 +335,7 @@ describe('limits', () => {
 describe('delete-me', () => {
   it('checks the password, then removes every key of the account; the username is free again', async () => {
     const store = new MemoryStore();
+    await store.set('signup-mode', 'open'); // active at once, so it can sync
     const keysBefore = store.keys();
     const { body } = await signup(store, 'mei', 'correct horse');
     const token = body.token!;
@@ -357,5 +362,138 @@ describe('delete-me', () => {
     expect(r.status).toBe(403);
     expect(r.body.error).toEqual({ code: 'forbidden', message: "The admin account can't be deleted." });
     expect(await recordOf(store, 'alex')).not.toBeNull();
+  });
+});
+
+/* ───────────── §13 sign-up approval and notifications ───────────── */
+
+describe('§13 sign-up mode', () => {
+  const syncStatus = async (store: MemoryStore, token: string) => {
+    const res = await handleSync(req('/api/sync', { json: { deviceId: 'phone', cursor: null, events: [ev('phone')] }, token }), store, NOW).catch((e: { toResponse(): Response }) => e.toResponse());
+    return { status: res.status, body: (await res.json()) as { error?: { code: string; message: string } } };
+  };
+
+  it('approval (the default): the account is pending; it can log in and see its status, but sync stores nothing', async () => {
+    const store = new MemoryStore(() => NOW);
+    const r = await signup(store, 'mei');
+    expect(r.status).toBe(200);
+    expect(r.body.account).toMatchObject({ status: 'pending', ai: false });
+    const relog = await login(store, 'mei', 'correct horse');
+    expect(relog.body.account).toMatchObject({ status: 'pending' });
+    expect((await auth(store, { action: 'me' }, { token: r.body.token })).body.account).toMatchObject({ status: 'pending' });
+    expect((await status(store, r.body.token!)).body.account).toMatchObject({ username: 'mei', status: 'pending' });
+
+    const before = store.keys();
+    const s = await syncStatus(store, r.body.token!);
+    expect(s.status).toBe(403);
+    expect(s.body.error!.code).toBe('pending');
+    expect(s.body.error!.message).toMatch(/waiting for approval/);
+    expect(store.keys()).toEqual(before); // no log, no epoch, no rate-limit counter
+  });
+
+  it('open: active at once, and sync works', async () => {
+    const store = new MemoryStore(() => NOW);
+    await store.set('signup-mode', 'open');
+    const r = await signup(store, 'mei');
+    expect(r.body.account).toMatchObject({ status: 'active' });
+    expect((await syncStatus(store, r.body.token!)).status).toBe(200);
+  });
+
+  it('closed: 403 "Sign-ups are closed right now", before validation and without using the limits', async () => {
+    const store = new MemoryStore(() => NOW);
+    await store.set('signup-mode', 'closed');
+    for (let i = 0; i < SIGNUP_PER_IP_HOUR + 1; i++) {
+      const r = await signup(store, i === 0 ? 'x' : `mei${i}`, 'correct horse', {}, { ip: '203.0.113.7' });
+      expect(r.status).toBe(403);
+      expect(r.body.error).toEqual({ code: 'forbidden', message: 'Sign-ups are closed right now' });
+    }
+    expect(await store.smembers('users')).toEqual([]);
+    expect(store.keys().filter((k) => k.startsWith('rl:'))).toEqual([]);
+    // logging in still works for existing accounts
+    await makeUser(store, { username: 'ann', password: 'ann password' });
+    expect((await login(store, 'ann', 'ann password')).status).toBe(200);
+    // back to approval: the same network can sign up again
+    await store.set('signup-mode', 'approval');
+    expect((await signup(store, 'mei1', 'correct horse', {}, { ip: '203.0.113.7' })).status).toBe(200);
+  });
+
+  it('closed: the admin claim still works while nobody is admin; a late claim is refused', async () => {
+    const store = new MemoryStore(() => NOW);
+    await store.set('signup-mode', 'closed');
+    const alex = await signup(store, 'alex', 'correct horse', { legacyCode: CODE });
+    expect(alex.body.account).toMatchObject({ admin: true, status: 'active' });
+    const late = await signup(store, 'mallory', 'correct horse', { legacyCode: CODE });
+    expect(late.status).toBe(403);
+    expect(late.body.error!.message).toBe('Sign-ups are closed right now');
+    expect(await store.get('user:mallory')).toBeNull();
+  });
+
+  it(`pending accounts count toward the ${MAX_ACCOUNTS}-account cap`, async () => {
+    const store = new MemoryStore(() => NOW);
+    for (let i = 0; i < MAX_ACCOUNTS; i++) await makeUser(store, { status: 'pending' });
+    const r = await signup(store, 'one.more');
+    expect(r.status).toBe(429);
+    expect(r.body.error!.message).toBe('Sign-ups are closed for now');
+  });
+
+  it('a stored record without status (made before §13) is active', async () => {
+    const store = new MemoryStore(() => NOW);
+    const u = await makeUser(store, { username: 'old', ai: true });
+    const rec = (await recordOf(store, 'old'))! as unknown as Record<string, unknown>;
+    delete rec.status;
+    await store.set('user:old', JSON.stringify(rec));
+    expect((await status(store, u.token)).body.account).toMatchObject({ status: 'active', ai: true });
+  });
+});
+
+describe('§13 push on sign-up', () => {
+  async function adminWithDevices(store: MemoryStore, n = 1) {
+    const boss = await makeUser(store, { username: 'alex', admin: true });
+    await store.set(`push:${boss.id}`, JSON.stringify(Array.from({ length: n }, (_, i) => ({ ...fakeSubscription(i + 1), added: NOW }))));
+    return boss;
+  }
+  const authP = (store: MemoryStore, body: unknown, send: PushSend, env: NodeJS.ProcessEnv = { ...ENV, ...FAKE_VAPID_ENV }) =>
+    handleAuth(req('/api/auth', { json: body, headers: { 'x-forwarded-for': '198.51.100.20' } }), { store, now: NOW, env, push: send }).catch((e: { toResponse(): Response }) => e.toResponse());
+
+  it('tells every admin device: "<username> wants to join" (pending) or "joined" (open), opening #/admin, TTL 1 day', async () => {
+    const store = new MemoryStore(() => NOW);
+    await adminWithDevices(store, 2);
+    const push = fakePush();
+    expect((await authP(store, { action: 'signup', username: 'mei', password: 'correct horse' }, push.send)).status).toBe(200);
+    expect(push.calls).toHaveLength(2);
+    expect(push.calls[0]).toEqual({
+      endpoint: 'https://web.push.apple.com/sub-1',
+      payload: { title: '點點 · New sign-up', body: 'mei wants to join. Tap to review.', url: '#/admin', tag: 'signup-mei' },
+      ttl: 86_400,
+    });
+    await store.set('signup-mode', 'open');
+    await authP(store, { action: 'signup', username: 'sam', password: 'correct horse' }, push.send);
+    expect(push.calls[2].payload.body).toBe('sam joined. Tap to see.');
+  });
+
+  it('a failing push service never fails the sign-up; 404/410 drop that device', async () => {
+    const store = new MemoryStore(() => NOW);
+    const boss = await adminWithDevices(store, 3);
+    const push = fakePush((endpoint) => {
+      if (endpoint.endsWith('sub-1')) return 410;
+      if (endpoint.endsWith('sub-2')) throw new Error('network down');
+      return 500;
+    });
+    const res = await authP(store, { action: 'signup', username: 'mei', password: 'correct horse' }, push.send);
+    expect(res.status).toBe(200);
+    expect(push.calls).toHaveLength(3);
+    const left = JSON.parse((await store.get(`push:${boss.id}`))!) as { endpoint: string }[];
+    expect(left.map((s) => s.endpoint)).toEqual(['https://web.push.apple.com/sub-2', 'https://web.push.apple.com/sub-3']);
+  });
+
+  it('nothing is sent without the VAPID keys, for a refused sign-up, or for the admin claim', async () => {
+    const store = new MemoryStore(() => NOW);
+    const push = fakePush();
+    expect((await authP(store, { action: 'signup', username: 'alex', password: 'correct horse', legacyCode: CODE }, push.send)).status).toBe(200);
+    const boss = (await recordOf(store, 'alex'))!;
+    await store.set(`push:${boss.id}`, JSON.stringify([{ ...fakeSubscription(1), added: NOW }]));
+    expect((await authP(store, { action: 'signup', username: 'mei', password: 'correct horse' }, push.send, ENV)).status).toBe(200);
+    expect((await authP(store, { action: 'signup', username: 'mei', password: 'correct horse' }, push.send)).status).toBe(409);
+    expect(push.calls).toEqual([]);
   });
 });

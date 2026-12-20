@@ -133,3 +133,53 @@
 @media (prefers-reduced-motion: reduce) {
   .au.skel i { animation: none; }
 }
+
+/* ───────────── §13 waiting for approval, sign-ups, notifications ───────────── */
+.pending-note {
+  display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border-radius: 16px;
+  background: var(--warn-soft); color: var(--ink); font-size: 14.5px; line-height: 1.45;
+}
+.pending-note b { font-weight: 650; }
+.pending-note .pn-ic { display: grid; flex: none; margin-top: 1px; color: var(--warn); }
+.pending-note.inline { margin: 12px 0; }
+.hm .pending-note { margin: 0 0 16px; }
+.chip-mini.pending { background: var(--warn-soft); color: var(--ink); }
+
+/* sign-in: account created, waiting for approval */
+.auth-done { text-align: center; padding: 22px 18px 18px; }
+.auth-done .ad-ic {
+  width: 56px; height: 56px; border-radius: 50%; display: grid; place-items: center; margin: 0 auto 12px;
+  background: var(--warn-soft); color: var(--warn);
+}
+.auth-done h1 { font-size: 21px; font-weight: 650; }
+.auth-done p { margin: 8px 0 18px; font-size: 15px; line-height: 1.5; color: var(--ink2); }
+.auth-done p b { color: var(--ink); font-weight: 650; }
+
+/* Settings → Users row: how many wait */
+.count-badge {
+  min-width: 22px; height: 22px; padding: 0 7px; border-radius: 11px; display: inline-grid; place-items: center;
+  background: var(--accent); color: var(--on-accent); font-size: 12.5px; font-weight: 700; margin-right: 2px;
+}
+
+/* Settings → Sign-ups (admin) */
+.su-row { flex-direction: column; align-items: stretch; gap: 10px; padding: 12px 0 14px; }
+.su-row .seg { width: 100%; display: grid; grid-template-columns: 1fr 1.5fr 1fr; gap: 2px; }
+.su-row .seg button { padding: 7px 4px; font-size: 13.5px; min-height: 34px; text-align: center; white-space: nowrap; }
+.push-row { justify-content: flex-start; padding: 10px 0; }
+.push-row .sw { flex: none; margin-left: auto; }
+.push-row .acct-l { padding-right: 4px; }
+.acct-row:disabled { opacity: .55; cursor: default; }
+
+/* Users: waiting for approval */
+.adm-h { font-size: 13px; font-weight: 650; color: var(--ink2); text-transform: uppercase; letter-spacing: .4px; margin: 16px 2px 8px; }
+.adm-sum + .adm-h { margin-top: 4px; }
+.au-btns.wide { width: 100%; margin-left: 0; }
+.au-btns.wide .au-btn { flex: 1; justify-content: center; }
+.au-btn.approve { background: var(--accent); color: var(--on-accent); }
+.au-btn.approve svg { color: var(--on-accent); }
+.au-btn:disabled { opacity: .6; cursor: default; }
+.au.pending .au-ctl { margin-top: 10px; padding-top: 10px; }
+@media (min-width: 760px) {
+  .au-btns.wide { width: auto; margin-left: auto; }
+  .au-btns.wide .au-btn { flex: none; min-width: 120px; }
+}
