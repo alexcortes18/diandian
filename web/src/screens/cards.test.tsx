@@ -332,7 +332,7 @@ describe('⑨ Keep going', () => {
     await wait(10);
     for (let i = 0; i < 4 && !document.querySelector('.ck-end'); i++) {
       await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'I know it' })); });
-      await wait(10);
+      await wait(230); // the intro card lifts off the deck first
     }
     expect(screen.getByText(/Nice work · 2 cards/)).toBeTruthy();
     await wait(10);

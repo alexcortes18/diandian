@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Card, Grade } from '../engine/types';
 import { ReviewCard } from '../screens/review';
@@ -93,7 +93,15 @@ describe('Word intro: I know it · Rusty · Learn it', () => {
     const { answer, next } = setup();
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Rusty' })); });
     expect(answer).toHaveBeenCalledWith({ kind: 'intro', known: true, rusty: true });
-    expect(next).toHaveBeenCalled();
+    await waitFor(() => expect(next).toHaveBeenCalled());
+  });
+
+  it('shows the word on a card on the deck', () => {
+    setup();
+    const card = screen.getByTestId('intro-card');
+    expect(card.getAttribute('aria-roledescription')).toBe('flash card');
+    expect(card.textContent).toContain('New word');
+    expect(card.parentElement?.querySelector('.ck-stack')).not.toBeNull();
   });
 
   it('keys: K = I know it, R = Rusty, Space = Learn it', async () => {

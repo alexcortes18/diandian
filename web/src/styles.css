@@ -752,9 +752,23 @@ rt { font-family: var(--latin); font-size: max(.42em, 10.5px); font-weight: 500;
 .start-at { margin-top: 20px; font-size: 15px; color: var(--ink2); line-height: 1.5; }
 .start-at b { color: var(--ink); font-weight: 600; }
 
-/* ───────────── 11 Word intro: I know it · Rusty · Learn it ───────────── */
+/* ───────────── 11 Word intro: a face-up card on the deck · I know it · Rusty · Learn it ───────────── */
 .intro-btns { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .intro-btns .btn { padding: 0 6px; }
+.ck-session .card.ck-intro { animation: none; }
+.ck-col.in-col { flex: 1; justify-content: center; padding: 14px 0 4px; }
+.ck-deck.in-deck { flex: none; max-height: none; min-height: 0; margin-bottom: 24px; }
+.ck-face.in-face { position: relative; inset: auto; min-height: min(440px, calc(100dvh - 300px)); justify-content: flex-start; padding: 16px 22px 22px;
+  animation: ckRise .26s cubic-bezier(.2, .7, .3, 1); transition: transform .2s ease-in, opacity .2s ease-in; }
+.ck-face.in-face.gone { transform: translateY(-28px) scale(.97); opacity: 0; }
+.in-tags { align-self: stretch; display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 600; color: var(--ink3); }
+.in-new { color: var(--accent); background: var(--accent-soft); padding: 4px 10px; border-radius: 999px; letter-spacing: .2px; }
+.in-hero { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 22px 0 8px; min-height: 190px; }
+.in-note { font-size: 13px; color: var(--ink3); margin-top: 6px; }
+.in-ex .ex + .ex { margin-top: 10px; }
+.in-chars { align-self: stretch; text-align: left; margin-top: 14px; padding-top: 4px; border-top: 1px solid var(--line); }
+.in-chars .ch { padding: 8px 0; gap: 12px; }
+.in-chars small { color: var(--ink3); font-size: 13px; }
 
 @media (min-width: 760px) {
   .signin { justify-content: center; }

@@ -103,7 +103,7 @@ function continueOnTap(answered: boolean, verdict: Verdict, go: () => void) {
 }
 
 /** Two cards peeking beneath the card on top (drawn behind it, never moved with it). */
-function Stack() {
+export function Stack() {
   return <div className="ck-stack" aria-hidden="true"><i /><i /></div>;
 }
 
@@ -118,7 +118,7 @@ function PromptCard({ children }: { children: ReactNode }) {
 }
 
 /** Number of characters, so long words shrink to fit the card (CSS --n). */
-const hzLen = (hanzi: string) => ({ ['--n' as string]: Math.max(1, [...hanzi].length) });
+export const hzLen = (hanzi: string) => ({ ['--n' as string]: Math.max(1, [...hanzi].length) });
 
 const PICK: readonly KeyHint[] = [['1–4', 'pick'], ['Enter', 'continue']];
 

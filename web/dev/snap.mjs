@@ -4,7 +4,7 @@
 // Needs `npx vite --port 5199` running. phone = 390×844, mac = 1440×900, wide = 1920×1080.
 // Settings default to a signed-in admin (fake token "mock:alex"); sign-in screen: '{"onboarded":false,"token":null,"account":null}'.
 // Steps: "Text" clicks the first visible button/link starting with Text · "$css" clicks that element ·
-//   "#id=value" types value into that input · "~ms" waits. Env API_MODE sets the fake server mode (see dev/mock-main.tsx).
+//   "#id=value" types value into that input · "~ms" waits · "?js" prints the value of that expression. Env API_MODE sets the fake server mode (see dev/mock-main.tsx).
 import { spawn } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 
@@ -49,6 +49,7 @@ try {
   if (process.env.DEBUG) console.log(await evaluate(`localStorage.getItem('diandian.mock.settings') + ' ' + location.href + ' ' + document.body.innerText.slice(0, 80)`));
   for (const t of CLICKS) {
     if (t.startsWith('~')) { await sleep(Number(t.slice(1)) || 500); continue; }
+    if (t.startsWith('?')) { console.log(await evaluate(t.slice(1))); continue; }
     if (t.startsWith('$')) {
       await evaluate(`(() => { const el = document.querySelector(${JSON.stringify(t.slice(1))}); if (el) el.click(); return !!el; })()`);
     } else if (/^#[\w-]+=/.test(t)) {
