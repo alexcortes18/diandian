@@ -366,6 +366,39 @@ interface Anim {
   closing: boolean;
 }
 
+/**
+ * Flip the word's mark from the big card (Alex 2026-12-20): a red word offers "Mark as known"; any other word offers
+ * "Mark as don't know" (§8: due now, next grade capped at Hard, shows red).
+ */
+function MarkToggle({ wordId, red }: { wordId: string; red: boolean }) {
+  const engine = useEngine();
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  useEffect(() => { setNote(null); }, [wordId]);
+  const mark = async (known: boolean) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await engine.mark(wordId, known, 'words');
+      setNote(known ? 'Marked as known.' : 'Marked as don’t know: it comes back in today’s cards.');
+    } finally { setBusy(false); }
+  };
+  return (
+    <div className="wf-mark">
+      {red ? (
+        <button type="button" className="btn wf-mk know press" disabled={busy} onClick={() => void mark(true)}>
+          <Icon name="check" size={17} stroke={2.6} />Mark as known
+        </button>
+      ) : (
+        <button type="button" className="btn wf-mk dont press" disabled={busy} onClick={() => void mark(false)}>
+          <Icon name="close" size={17} stroke={2.6} />Mark as don’t know
+        </button>
+      )}
+      <div className="wf-mk-note" aria-live="polite">{note}</div>
+    </div>
+  );
+}
+
 function WordFocus({ list, index, from, font, onIndex, tileOf, onClosed }: {
   list: WallItem[]; index: number; from: DOMRect; font: number;
   onIndex: (i: number) => void; tileOf: (id: string) => HTMLElement | null; onClosed: () => void;
@@ -642,6 +675,7 @@ function WordFocus({ list, index, from, font, onIndex, tileOf, onClosed }: {
                   </div>
                 )}
                 <div className={`wf-mem t-${mem.tone}`}><i aria-hidden="true" />{mem.text}</div>
+                <MarkToggle wordId={word.id} red={red} />
                 {sentence && (
                   <div className="ck-ex wf-ex">
                     <div className="s"><SentenceRuby sentence={sentence} highlight={word.id} /></div>

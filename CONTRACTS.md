@@ -283,6 +283,7 @@ Tokens every screen uses (no raw hex outside the theme blocks): `--bg` canvas ·
 
 ### 11.1 My words (`#/words`, v0.8)
 Every started word as a small card in a grid: Cards tab box "My words" (a row of tiny cards, counts, See all) → `#/words?f=known|learning|red|started&s=level|strong|due` (screens/words.tsx, words.css). 4 tiles across on a phone, 6 on a mid-size window, 8 from 1100 px; level headings in Level order. Tile = the word + strength bars (3 green = pinyin faded, 2 = familiar, 1 = getting there; one amber = learning; red dot/outline = marked Don't know). Known = recog graduated; learning = any card in learning steps; words without a meaning left out (same rules as the deck counts). Tap → the tile flies into a big centred card (word, pinyin + play, meanings, memory line, one example, characters, level, n / total, Open word); swipe ←/→ or arrows move; ×, backdrop, Esc or swipe down shrinks it back into its tile. The grid holds still while a card is open. Reduced motion: fade.
+The big card flips the word's mark (v0.8.2): a red word shows **Mark as known**; any other word shows **Mark as don't know** (§8 rules: due now, next grade capped at Hard, red). The grid updates when the card closes.
 
 ## 12. Accounts (username + password), daily card goal (Alex's request 2026-12-19)
 

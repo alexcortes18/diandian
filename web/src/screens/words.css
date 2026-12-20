@@ -210,3 +210,11 @@
   .wf-content.in-r, .wf-content.in-l { animation: fadeIn .16s ease; }
   .wf-side { animation: none; }
 }
+
+
+/* Mark toggle in the big card: red word → Mark as known; otherwise → Mark as don't know. */
+.wf-mark { display: flex; flex-direction: column; align-items: center; gap: 6px; margin-top: 12px; }
+.btn.wf-mk { height: 40px; padding: 0 16px; border-radius: 999px; font-size: 14.5px; font-weight: 600; gap: 6px; width: auto; }
+.btn.wf-mk.know { background: var(--good-soft); color: var(--good-ink); }
+.btn.wf-mk.dont { background: var(--bad-soft); color: var(--bad); }
+.wf-mk-note { min-height: 16px; font-size: 12.5px; color: var(--ink3); text-align: center; }

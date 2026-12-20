@@ -134,6 +134,23 @@ describe('My words screen', () => {
     await settle();
   });
 
+  it('the big card flips the mark: Mark as don’t know on a known word, Mark as known on a red one', async () => {
+    const engine = mock();
+    wrap(engine, <WordsScreen />);
+    fireEvent.click(tile('喜歡'));
+    const dlg = card()!;
+    expect(within(dlg).queryByRole('button', { name: /Mark as known/ })).toBeNull();
+    await act(async () => { fireEvent.click(within(dlg).getByRole('button', { name: /Mark as don’t know/ })); });
+    await wait();
+    expect(engine.markOf('w00008')).toBe('unknown');
+    expect(dlg.textContent).toContain('comes back in today’s cards');
+    await act(async () => { fireEvent.click(within(card()!).getByRole('button', { name: /Mark as known/ })); });
+    await wait();
+    expect(engine.markOf('w00008')).toBe('known');
+    expect(within(card()!).getByRole('button', { name: /Mark as don’t know/ })).toBeTruthy();
+    await settle();
+  });
+
   it('←/→ move along the wall and stay big; Escape shrinks it back into its tile', async () => {
     wrap(mock(), <WordsScreen />);
     fireEvent.click(tile('喜歡'));
